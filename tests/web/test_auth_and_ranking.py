@@ -225,9 +225,29 @@ from catanatron.web.models import (
 )
 
 
-def _force_win_and_record(app, game_id: str, winning_color: Color):
+def _force_win_and_record(
+    app,
+    game_id: str,
+    winning_color: Color,
+    *,
+    force_mode: str | None = None,
+    finished_at: int | None = None,
+    vps_by_color: dict[Color, int] | None = None,
+    road_color: Color | None = None,
+    army_color: Color | None = None,
+):
     with app.app_context():
         game = get_game_state(game_id)
+        for col, vp in (vps_by_color or {}).items():
+            c_idx = game.state.color_to_index[col]
+            game.state.player_state[f"P{c_idx}_ACTUAL_VICTORY_POINTS"] = vp
+            game.state.player_state[f"P{c_idx}_VICTORY_POINTS"] = vp
+        if road_color is not None:
+            r_idx = game.state.color_to_index[road_color]
+            game.state.player_state[f"P{r_idx}_HAS_ROAD"] = True
+        if army_color is not None:
+            a_idx = game.state.color_to_index[army_color]
+            game.state.player_state[f"P{a_idx}_HAS_ARMY"] = True
         idx = game.state.color_to_index[winning_color]
         game.state.player_state[f"P{idx}_ACTUAL_VICTORY_POINTS"] = game.vps_to_win
         game.state.player_state[f"P{idx}_VICTORY_POINTS"] = game.vps_to_win
@@ -236,6 +256,13 @@ def _force_win_and_record(app, game_id: str, winning_color: Color):
         # Chamar duas vezes para provar idempotência
         record_completed_match(game)
         record_completed_match(game)
+        if force_mode is not None or finished_at is not None:
+            stored = db.session.get(StoredMatch, game_id)
+            if force_mode is not None:
+                stored.mode = force_mode
+            if finished_at is not None:
+                stored.finished_at = finished_at
+            db.session.commit()
 
 
 def test_ranking_counts_only_registered_humans_and_history_records_ai_wins(app, client):
@@ -248,32 +275,33 @@ def test_ranking_counts_only_registered_humans_and_history_records_ai_wins(app, 
         json={"username": "pedro", "password": "pw1234", "display_name": "Pedro"},
     ).get_json()["auth_token"]
 
-    # 1. Partida Solo de João (HUMAN=RED) vs Bot (CATANATRON=BLUE): João vence
+    # 1. Partida Multiplayer de João (HUMAN=RED) vs Bot (CATANATRON=BLUE): João vence
     g1 = client.post(
         "/api/games",
         headers={"Authorization": f"Bearer {joao_tok}"},
         json={"players": ["HUMAN", "CATANATRON"]},
     ).get_json()["game_id"]
-    _force_win_and_record(app, g1, Color.RED)
+    _force_win_and_record(app, g1, Color.RED, force_mode="MULTIPLAYER")
 
-    # 2. Partida Solo de João vs Bot: IA (BLUE) vence!
+    # 2. Partida Multiplayer de João vs Bot: IA (BLUE) vence!
     g2 = client.post(
         "/api/games",
         headers={"Authorization": f"Bearer {joao_tok}"},
         json={"players": ["HUMAN", "CATANATRON"]},
     ).get_json()["game_id"]
-    _force_win_and_record(app, g2, Color.BLUE)
+    _force_win_and_record(app, g2, Color.BLUE, force_mode="MULTIPLAYER")
 
-    # 3. Pedro vence 1 de 1 (100%)
+    # 3. Pedro vence 1 de 1 Multiplayer (100%)
     g3 = client.post(
         "/api/games",
         headers={"Authorization": f"Bearer {pedro_tok}"},
         json={"players": ["HUMAN", "R"]},
     ).get_json()["game_id"]
-    _force_win_and_record(app, g3, Color.RED)
+    _force_win_and_record(app, g3, Color.RED, force_mode="MULTIPLAYER")
 
-    # Ranking: João 1/2 = 50.0%; Pedro 1/1 = 100.0%. Bots não entram no ranking.
-    lb = client.get("/api/leaderboard").get_json()["leaderboard"]
+    # Ranking (Humanos): João 1/2 = 50.0%; Pedro 1/1 = 100.0%. Bots não entram em `leaderboard`.
+    payload = client.get("/api/leaderboard").get_json()
+    lb = payload["leaderboard"]
     assert [row["username"] for row in lb] == ["pedro", "joao"]
     assert lb[0]["rank"] == 1
     assert lb[0]["wins"] == 1
@@ -284,6 +312,9 @@ def test_ranking_counts_only_registered_humans_and_history_records_ai_wins(app, 
     assert lb[1]["wins"] == 1
     assert lb[1]["games_played"] == 2
     assert lb[1]["win_rate"] == 50.0
+
+    # Ranking incluindo IAs (`wins_all`) inclui o bot vencedor de g2
+    assert any(row["is_bot"] and row["wins"] >= 1 for row in payload["wins_all"])
 
     # Histórico global tem as 3 partidas, incluindo a vitória do Bot
     hist = client.get("/api/matches").get_json()["matches"]
@@ -311,6 +342,120 @@ def test_ranking_counts_only_registered_humans_and_history_records_ai_wins(app, 
     with app.app_context():
         assert db.session.query(StoredMatch).count() == 3
         assert db.session.query(StoredMatchParticipant).count() == 6
+
+
+def test_seasons_multiplayer_only_points_and_awards_rankings(app, client):
+    joao_tok = client.post(
+        "/api/auth/register",
+        json={"username": "joao", "password": "pw1234", "display_name": "João"},
+    ).get_json()["auth_token"]
+    angelim_tok = client.post(
+        "/api/auth/register",
+        json={"username": "angelim", "password": "pw1234", "display_name": "Angelim"},
+    ).get_json()["auth_token"]
+
+    # Partida SOLO de João — NÃO deve entrar nos rankings, mas entra no histórico
+    g_solo = client.post(
+        "/api/games",
+        headers={"Authorization": f"Bearer {joao_tok}"},
+        json={"players": ["HUMAN", "CATANATRON"]},
+    ).get_json()["game_id"]
+    _force_win_and_record(
+        app,
+        g_solo,
+        Color.RED,
+        force_mode="SOLO",
+        finished_at=1798772000,  # 31/12/2026 BRT (Temporada Teste)
+        road_color=Color.RED,
+        army_color=Color.RED,
+    )
+
+    # Partida Multiplayer na Temporada Teste (31/12/2026 23:59:59 BRT = 1798772399):
+    # Bot vence com 10 PV + Maior Exército; João faz 8 PV + Maior Estrada
+    g_test = client.post(
+        "/api/games",
+        headers={"Authorization": f"Bearer {joao_tok}"},
+        json={"players": ["HUMAN", "CATANATRON"]},
+    ).get_json()["game_id"]
+    _force_win_and_record(
+        app,
+        g_test,
+        Color.BLUE,
+        force_mode="MULTIPLAYER",
+        finished_at=1798772399,
+        vps_by_color={Color.RED: 8},
+        road_color=Color.RED,
+        army_color=Color.BLUE,
+    )
+
+    # Partida Multiplayer na Temporada 1 (01/01/2027 00:00:00 BRT = 1798772400):
+    # Angelim vence com 10 PV + Maior Estrada + Maior Exército; Bot faz 7 PV
+    g_s1 = client.post(
+        "/api/games",
+        headers={"Authorization": f"Bearer {angelim_tok}"},
+        json={"players": ["HUMAN", "CATANATRON"]},
+    ).get_json()["game_id"]
+    _force_win_and_record(
+        app,
+        g_s1,
+        Color.RED,
+        force_mode="MULTIPLAYER",
+        finished_at=1798772400,
+        vps_by_color={Color.BLUE: 7},
+        road_color=Color.RED,
+        army_color=Color.RED,
+    )
+
+    # 1) Temporada Teste: somente g_test conta (g_solo é ignorada nos rankings)
+    res_test = client.get("/api/leaderboard?season=test").get_json()
+    assert res_test["season"] == "test"
+    season_ids = [s["id"] for s in res_test["seasons"]]
+    assert "test" in season_ids and "season_1" in season_ids and "all" in season_ids
+
+    # João tem 0 vitórias MP em test (a vitória SOLO foi ignorada!)
+    joao_test_human = next(r for r in res_test["wins_humans"] if r["username"] == "joao")
+    assert joao_test_human["wins"] == 0
+    assert joao_test_human["games_played"] == 1
+
+    # Em wins_all da Temporada Teste, o Bot lidera com 1 vitória
+    assert res_test["wins_all"][0]["is_bot"] is True
+    assert res_test["wins_all"][0]["wins"] == 1
+
+    # Em Pontos Corridos da Temporada Teste: Bot 10 PV, João 8 PV
+    assert res_test["points"][0]["is_bot"] is True
+    assert res_test["points"][0]["total_vp"] == 10
+    assert res_test["points"][1]["username"] == "joao"
+    assert res_test["points"][1]["total_vp"] == 8
+
+    # Em Títulos da Temporada Teste: João tem 1 Maior Estrada, Bot tem 1 Maior Exército
+    joao_awards = next(r for r in res_test["awards"] if r["username"] == "joao")
+    bot_awards = next(r for r in res_test["awards"] if r["is_bot"])
+    assert joao_awards["longest_road_titles"] == 1
+    assert joao_awards["largest_army_titles"] == 0
+    assert bot_awards["largest_army_titles"] == 1
+
+    # 2) Temporada 1 (2027): somente g_s1 conta -> Angelim lidera tudo!
+    res_s1 = client.get("/api/leaderboard?season=season_1").get_json()
+    assert res_s1["season"] == "season_1"
+    assert res_s1["wins_humans"][0]["username"] == "angelim"
+    assert res_s1["wins_humans"][0]["wins"] == 1
+    assert res_s1["points"][0]["username"] == "angelim"
+    assert res_s1["points"][0]["total_vp"] == 10
+    assert res_s1["awards"][0]["username"] == "angelim"
+    assert res_s1["awards"][0]["longest_road_titles"] == 1
+    assert res_s1["awards"][0]["largest_army_titles"] == 1
+    assert res_s1["awards"][0]["total_awards"] == 2
+
+    # 3) Geral ("all"): agrega test + season_1 (ainda excluindo SOLO)
+    res_all = client.get("/api/leaderboard?season=all").get_json()
+    assert res_all["season"] == "all"
+    # Histórico inclui todas as 3 partidas (inclusive SOLO) e expõe flags de título
+    hist = client.get("/api/matches").get_json()["matches"]
+    assert len(hist) == 3
+    m_s1 = next(m for m in hist if m["game_id"] == g_s1)
+    angelim_part = next(p for p in m_s1["participants"] if p["username"] == "angelim")
+    assert angelim_part["has_longest_road"] is True
+    assert angelim_part["has_largest_army"] is True
 
 
 def test_logged_user_sits_on_human_chair_even_when_not_first(app, client):
@@ -506,13 +651,13 @@ def test_auth_endpoints_expose_leaderboard_rank_without_altering_stats_keys(app,
     assert maria_reg.status_code == 200
     maria_tok = maria_reg.get_json()["auth_token"]
 
-    # Maria vence uma partida e assume o 1º lugar (#1); João cai para #2
+    # Maria vence uma partida Multiplayer e assume o 1º lugar (#1); João cai para #2
     gid = client.post(
         "/api/games",
         headers={"Authorization": f"Bearer {maria_tok}"},
         json={"players": ["HUMAN", "R"]},
     ).get_json()["game_id"]
-    _force_win_and_record(app, gid, Color.RED)
+    _force_win_and_record(app, gid, Color.RED, force_mode="MULTIPLAYER")
 
     maria_me = client.get(
         "/api/auth/me", headers={"Authorization": f"Bearer {maria_tok}"}
