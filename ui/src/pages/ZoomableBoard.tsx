@@ -24,8 +24,10 @@ import { postAction } from "../utils/apiClient";
 import type { CatanState } from "../store";
 import { useParams } from "react-router-dom";
 import ACTIONS from "../actions";
-import Board from "./Board";
-import type { DiceRollOverlayProps } from "../components/DiceRollOverlay";
+import Board, { computeBoardLayout, isAnchoredDiceVisible } from "./Board";
+import DiceRollOverlay, {
+  type DiceRollOverlayProps,
+} from "../components/DiceRollOverlay";
 import type {
   Color,
   GameAction,
@@ -167,6 +169,11 @@ export default function ZoomableBoard({
     width: number;
     height: number;
   } | null>(null);
+  const [boardTransform, setBoardTransform] = useState({
+    scale: 1,
+    positionX: 0,
+    positionY: 0,
+  });
 
   const gameState = displayGameState ?? state.gameState;
   if (!gameState) throw new Error("GameState is not ready!");
@@ -384,6 +391,19 @@ export default function ZoomableBoard({
 
   if (!width || !height) return null;
 
+  const boardLayoutMetrics = computeBoardLayout({
+    width,
+    height,
+    containerWidth: containerSize?.width,
+    containerHeight: containerSize?.height,
+    hudClearance,
+    isMobile,
+  });
+  const canAnchorDiceOnTable = isAnchoredDiceVisible(
+    boardLayoutMetrics,
+    boardTransform
+  );
+
   return (
     <>
       <TransformWrapper
@@ -393,6 +413,19 @@ export default function ZoomableBoard({
         centerOnInit={true}
         limitToBounds={false}
         smooth={true}
+        onTransformed={(_ref, transformState) => {
+          setBoardTransform((prev) =>
+            Math.abs(prev.scale - transformState.scale) < 0.01 &&
+            Math.abs(prev.positionX - transformState.positionX) < 2 &&
+            Math.abs(prev.positionY - transformState.positionY) < 2
+              ? prev
+              : {
+                  scale: transformState.scale,
+                  positionX: transformState.positionX,
+                  positionY: transformState.positionY,
+                }
+          );
+        }}
         wheel={{ step: 0.05, smoothStep: 0.002 }}
         pinch={{ step: 5 }}
         doubleClick={{ disabled: true }}
@@ -509,7 +542,7 @@ export default function ZoomableBoard({
                     ? pendingPlacement.buildType
                     : null
                 }
-                diceStage={diceStage}
+                diceStage={canAnchorDiceOnTable ? diceStage : null}
                 pendingRobberCoordinate={
                   pendingPlacement?.kind === "robber"
                     ? pendingPlacement.coordinate
@@ -517,6 +550,10 @@ export default function ZoomableBoard({
                 }
               />
             </TransformComponent>
+
+            {diceStage?.open && !canAnchorDiceOnTable && (
+              <DiceRollOverlay {...diceStage} />
+            )}
 
             {pendingPlacement && !replayMode && (
               <>

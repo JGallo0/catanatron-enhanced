@@ -6,6 +6,12 @@ Este documento consolida **todo o histórico, arquitetura, decisões de design e
 
 ## 1. Visão Geral e Objetivos
 
+### Sincronização multiplayer, rolagem de dados garantida e trocas rápidas — 04/12/2026
+- **Detecção de `ROLL` em lotes (`tabletopPacing.ts` + `GameScreen.tsx`):** `findLatestRollRecord(batchFx.newRecords)` procura a rolagem mais recente dentro de **todos** os registros novos de cada atualização de estado (deduplicado por índice em `action_records`), garantindo que o `DiceRollOverlay` e o som de dados disparem mesmo quando `state_index` avança 2+ passos entre polls (ex.: `[ROLL, DISCARD_RESOURCE]` ou `[ROLL, END_TURN]`).
+- **Fast-path anti-cache no backend (`api.py` + espelho `api/` + `apiClient.ts`):** `GET /api/games/<id>/states/latest` retorna `Cache-Control: no-store, no-cache, must-revalidate` e aceita `?since_index=<N>&taken=<csv>`, devolvendo `{"unchanged": true, "state_index": N}` em 1 consulta PK sem reconstruir o grafo Python/JSON quando nada mudou.
+- **Polling adaptativo não-sobreposto e trocas ágeis (`GameScreen.tsx` + `tabletopPacing.ts` + `ActionsToolbar.tsx`):** Substituição do `setInterval(700ms)` por loop sequencial adaptativo (`250ms` em turnos de outro humano e negociações ativas `is_resolving_trade`/`DECIDE_TRADE`/`DECIDE_ACCEPTEES`, `350ms` acompanhando bots, `700ms` em assento assumido, `1500ms` em aba oculta com despertar imediato em `focus`/`visibilitychange`); respostas de bots a propostas de troca (`ACCEPT_TRADE`/`REJECT_TRADE`/`DECIDE_TRADE`) limitadas a `<= 650ms` sem atraso extra de pensamento; trava anti-duplo-clique + ressync automático em `executeGameAction`.
+- **Fallback de visibilidade na Edição República (`edicao-republica`):** `DiceRollOverlay` continua ancorado na caixa preta da mesa quando ela está visível na viewport, mas faz fallback automático para overlay fixo dentro da tela caso a caixa fique fora/cortada (janelas estreitas, DPI alto, mobile ou zoom in).
+
 ### Atualização de mecânicas — 14/11/2026
 - `CardGainOverlay` apresenta os ganhos reais da mão local (recursos e desenvolvimento) em fila, uma carta por vez, com voo para o ícone correspondente na barra inferior. Não reapresenta cartas ao carregar a partida; aguarda o fim da rolagem e respeita movimento reduzido.
 - O destaque dos números no tabuleiro e os efeitos de produção agora aguardam o estado `isRollingDice` da tela. O botão Roubar ganha destaque pulsante somente após esse intervalo.

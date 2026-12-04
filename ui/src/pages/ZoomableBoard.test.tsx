@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import ZoomableBoard, { CONFIRM_PLACEMENT_STORAGE_KEY } from "./ZoomableBoard";
+import { computeBoardLayout, isAnchoredDiceVisible } from "./Board";
 import { StateProvider, store } from "../store";
 import { makeGameState } from "../test/fixtures";
 import { postAction } from "../utils/apiClient";
@@ -466,5 +467,26 @@ describe("ZoomableBoard robber victim selector", () => {
     ]);
 
     unmount();
+  });
+
+  test("isAnchoredDiceVisible allows table-box dice on wide 16:9 at 1x and falls back when narrow or zoomed", () => {
+    const wide = computeBoardLayout({
+      width: 1920,
+      height: 980,
+      containerWidth: 1920,
+      containerHeight: 980,
+      isMobile: false,
+    });
+    expect(isAnchoredDiceVisible(wide, { scale: 1, positionX: 0, positionY: 0 })).toBe(true);
+    expect(isAnchoredDiceVisible(wide, { scale: 1.35, positionX: -300, positionY: -150 })).toBe(false);
+
+    const narrow = computeBoardLayout({
+      width: 1100,
+      height: 850,
+      containerWidth: 1100,
+      containerHeight: 850,
+      isMobile: false,
+    });
+    expect(isAnchoredDiceVisible(narrow, { scale: 1, positionX: 0, positionY: 0 })).toBe(false);
   });
 });

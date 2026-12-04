@@ -1132,18 +1132,66 @@ function viewParams() {
   return perspective ? { as: perspective } : {};
 }
 
+export type PollStateOptions = {
+  sinceIndex?: number;
+  takenOverColors?: Color[];
+};
+
 export async function getState(
   gameId: string,
-  stateIndex: StateIndex = "latest"
-): Promise<GameState> {
+  stateIndex?: StateIndex
+): Promise<GameState>;
+export async function getState(
+  gameId: string,
+  stateIndex: "latest",
+  pollOptions: PollStateOptions
+): Promise<GameState | null>;
+export async function getState(
+  gameId: string,
+  stateIndex: StateIndex = "latest",
+  pollOptions?: PollStateOptions
+): Promise<GameState | null> {
   if (gameId.startsWith("local-")) {
-    return localGetState(gameId, stateIndex);
+    const local = await localGetState(gameId, stateIndex);
+    if (
+      stateIndex === "latest" &&
+      pollOptions?.sinceIndex !== undefined &&
+      local.state_index === pollOptions.sinceIndex
+    ) {
+      const currTaken = [...(local.taken_over_colors || [])].sort().join(",");
+      const reqTaken = [...(pollOptions.takenOverColors || [])].sort().join(",");
+      if (currTaken === reqTaken) {
+        return null;
+      }
+    }
+    return local;
   }
   try {
+    const params: Record<string, string | number | undefined> = {
+      ...viewParams(),
+    };
+    if (stateIndex === "latest") {
+      params._t = Date.now();
+      if (pollOptions?.sinceIndex !== undefined) {
+        params.since_index = pollOptions.sinceIndex;
+      }
+      if (pollOptions?.takenOverColors !== undefined) {
+        params.taken = [...pollOptions.takenOverColors].sort().join(",");
+      }
+    }
     const response = await axios.get(
       `${API_URL}/api/games/${gameId}/states/${stateIndex}`,
-      { params: viewParams() }
+      { params }
     );
+    if (
+      stateIndex === "latest" &&
+      pollOptions?.sinceIndex !== undefined &&
+      response.data &&
+      typeof response.data === "object" &&
+      response.data.unchanged === true
+    ) {
+      return null;
+    }
     if (
       response.data &&
       typeof response.data === "object" &&
@@ -1154,7 +1202,10 @@ export async function getState(
       }
       return response.data;
     }
-  } catch {
+  } catch (err) {
+    if (pollOptions?.sinceIndex !== undefined) {
+      throw err;
+    }
     // Fallback to local engine if backend state not found
   }
   return localGetState(gameId, stateIndex);
@@ -1189,8 +1240,12 @@ export async function postAction(
       }
       return response.data;
     }
-  } catch {
-    // Fallback to local engine
+  } catch (err) {
+    try {
+      return await localPostAction(gameId, action, options);
+    } catch {
+      throw err;
+    }
   }
   return localPostAction(gameId, action, options);
 }

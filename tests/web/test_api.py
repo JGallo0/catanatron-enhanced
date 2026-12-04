@@ -543,3 +543,37 @@ def test_human_seat_is_not_a_bot_after_reload(client):
     with client.application.app_context():
         game = get_game_state(game_id)
         assert [p.is_bot for p in game.state.players].count(False) == 1
+
+
+def test_latest_state_no_store_and_since_index_fast_path(client):
+    response = client.post("/api/games", json={"players": ["R", "R"]})
+    assert response.status_code == 200
+    game_id = json.loads(response.data)["game_id"]
+
+    res = client.get(f"/api/games/{game_id}/states/latest")
+    assert res.status_code == 200
+    assert "no-store" in res.headers.get("Cache-Control", "")
+    initial = json.loads(res.data)
+    head_idx = initial["state_index"]
+
+    unchanged_res = client.get(
+        f"/api/games/{game_id}/states/latest?since_index={head_idx}&taken="
+    )
+    assert unchanged_res.status_code == 200
+    assert "no-store" in unchanged_res.headers.get("Cache-Control", "")
+    assert json.loads(unchanged_res.data) == {
+        "unchanged": True,
+        "state_index": head_idx,
+    }
+
+    tick = json.loads(client.post(f"/api/games/{game_id}/actions", json={}).data)
+    assert tick["state_index"] == head_idx + 1
+
+    changed_res = client.get(
+        f"/api/games/{game_id}/states/latest?since_index={head_idx}&taken="
+    )
+    assert changed_res.status_code == 200
+    changed_data = json.loads(changed_res.data)
+    assert changed_data.get("unchanged") is not True
+    assert changed_data["state_index"] == head_idx + 1
+    assert isinstance(changed_data.get("tiles"), list)

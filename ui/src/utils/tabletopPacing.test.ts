@@ -7,8 +7,11 @@ import {
   electBotCoordinator,
   extractBatchTransitionFX,
   extractTransitionVisuals,
+  findLatestRollRecord,
   getActionDelayMs,
+  getBotThinkDelayMs,
   getDiceOverlayDurationMs,
+  getMultiplayerPollIntervalMs,
   getRollSpinDurationMs,
   getSavedGameSpeed,
   saveGameSpeed,
@@ -275,5 +278,61 @@ describe("tabletopPacing", () => {
       resource: "WHEAT",
       source: "SEVEN",
     });
+  });
+
+  test("findLatestRollRecord detects ROLL even when followed by other actions in the same poll batch", () => {
+    const batch = [
+      [["RED", "ROLL", null], [3, 5]],
+      [["RED", "BUILD_ROAD", [1, 2]], null],
+      [["RED", "END_TURN", null], null],
+    ] as any;
+    expect(findLatestRollRecord(batch)).toEqual([["RED", "ROLL", null], [3, 5]]);
+    expect(findLatestRollRecord([[["RED", "END_TURN", null], null]] as any)).toBeNull();
+    expect(findLatestRollRecord([])).toBeNull();
+  });
+
+  test("keeps bot trade responses snappy and adapts multiplayer poll intervals", () => {
+    const tradeTuple: [number, number, number, number, number, number, number, number, number, number] = [
+      1, 0, 0, 0, 0, 0, 1, 0, 0, 0,
+    ];
+    expect(
+      getActionDelayMs([["RED", "REJECT_TRADE", [...tradeTuple, 0]], null], "normal")
+    ).toBeLessThanOrEqual(650);
+    expect(
+      getActionDelayMs([["RED", "ACCEPT_TRADE", [...tradeTuple, 0]], null], "slow")
+    ).toBeLessThanOrEqual(650);
+    expect(
+      getActionDelayMs([["RED", "OFFER_TRADE", tradeTuple], null], "slow", {
+        isTradeResolution: true,
+      })
+    ).toBeLessThanOrEqual(550);
+    expect(getBotThinkDelayMs(12, "slow", { isTradeDecision: true })).toBe(0);
+    expect(getBotThinkDelayMs(12, "slow")).toBeGreaterThan(0);
+
+    const peerHumanTurn = makeGameState({
+      colors: ["RED", "BLUE"],
+      bot_colors: [],
+      current_color: "RED",
+      current_prompt: "PLAY_TURN",
+    });
+    expect(getMultiplayerPollIntervalMs(peerHumanTurn, "BLUE", false)).toBe(250);
+    expect(getMultiplayerPollIntervalMs(peerHumanTurn, "BLUE", true)).toBe(1500);
+
+    const tradeResolving = makeGameState({
+      colors: ["RED", "BLUE"],
+      bot_colors: ["RED"],
+      current_color: "RED",
+      current_prompt: "DECIDE_TRADE",
+      is_resolving_trade: true,
+    });
+    expect(getMultiplayerPollIntervalMs(tradeResolving, "BLUE", false)).toBe(250);
+
+    const botTurn = makeGameState({
+      colors: ["RED", "BLUE"],
+      bot_colors: ["RED"],
+      current_color: "RED",
+      current_prompt: "PLAY_TURN",
+    });
+    expect(getMultiplayerPollIntervalMs(botTurn, "BLUE", false)).toBe(350);
   });
 });

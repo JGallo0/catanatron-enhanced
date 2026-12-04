@@ -31,6 +31,104 @@ function computeDefaultSize(divWidth: number, divHeight: number): number {
   return divWidth / numLevels / SQRT3;
 }
 
+export type BoardLayoutMetrics = {
+  canvasWidth: number;
+  canvasHeight: number;
+  topHudClearance: number;
+  bottomConsoleClearance: number;
+  size: number;
+  center: [number, number];
+};
+
+export function computeBoardLayout(params: {
+  width: number;
+  height: number;
+  containerWidth?: number;
+  containerHeight?: number;
+  hudClearance?: { top: number; bottom: number };
+  isMobile: boolean;
+}): BoardLayoutMetrics {
+  const { width, height, containerWidth, containerHeight, hudClearance, isMobile } = params;
+  const isCompactHeight = height <= 520;
+  const hasMeasuredContainer =
+    typeof containerWidth === "number" &&
+    containerWidth > 0 &&
+    typeof containerHeight === "number" &&
+    containerHeight > 0;
+  const fallbackCanvasWidth = Math.max(280, width);
+
+  const topHudClearance =
+    hudClearance?.top ?? (isCompactHeight ? 56 : isMobile ? 84 : 108);
+  const bottomConsoleClearance =
+    hudClearance?.bottom ?? (isCompactHeight ? 64 : isMobile ? 100 : 128);
+  const verticalSafetyMargin = topHudClearance + bottomConsoleClearance;
+
+  const canvasWidth = hasMeasuredContainer ? containerWidth : fallbackCanvasWidth;
+  const canvasHeight = hasMeasuredContainer
+    ? Math.max(200, containerHeight)
+    : height;
+
+  const availableCanvasWidth = Math.max(280, canvasWidth);
+  const availableCanvasHeight = Math.max(
+    isCompactHeight ? 220 : 300,
+    canvasHeight - verticalSafetyMargin
+  );
+  const margin = isMobile ? 8 : 12;
+
+  const size = computeDefaultSize(
+    availableCanvasWidth - margin,
+    availableCanvasHeight - margin
+  );
+
+  const verticalOffset = hudClearance ? 0 : isCompactHeight ? 4 : isMobile ? 8 : 22;
+  const center: [number, number] = [
+    canvasWidth / 2,
+    topHudClearance + availableCanvasHeight / 2 + verticalOffset,
+  ];
+
+  return {
+    canvasWidth,
+    canvasHeight,
+    topHudClearance,
+    bottomConsoleClearance,
+    size,
+    center,
+  };
+}
+
+/**
+ * Checks whether the board-anchored dice box (center[0] + size * 10.5) stays
+ * cleanly inside the visible viewport under the current pan/zoom transform.
+ * When clipped (narrow window, high DPI, mobile, or zoomed-in), callers fall back
+ * to the fixed viewport DiceRollOverlay so rolls are never cut off.
+ */
+export function isAnchoredDiceVisible(
+  metrics: BoardLayoutMetrics,
+  transform: { scale: number; positionX: number; positionY: number } = {
+    scale: 1,
+    positionX: 0,
+    positionY: 0,
+  }
+): boolean {
+  if (!metrics.size || !metrics.canvasWidth || !metrics.canvasHeight) {
+    return false;
+  }
+  const anchoredX = metrics.center[0] + metrics.size * 10.5;
+  const anchoredY = metrics.center[1] + metrics.size * 0.3;
+  const screenX = transform.positionX + anchoredX * transform.scale;
+  const screenY = transform.positionY + anchoredY * transform.scale;
+  const effectiveScale = Math.max(0.48, metrics.size / 70) * transform.scale;
+  const halfW = 92 * effectiveScale;
+  const halfH = 74 * effectiveScale;
+
+  return (
+    screenX - halfW >= 8 &&
+    screenX + halfW <= metrics.canvasWidth - 8 &&
+    screenY - halfH >= metrics.topHudClearance &&
+    screenY + halfH <= metrics.canvasHeight - metrics.bottomConsoleClearance
+  );
+}
+
 function getLastRolledSum(gameState: GameState): number | null {
   const records = gameState.action_records || [];
   for (let i = records.length - 1; i >= 0; i--) {
@@ -106,47 +204,14 @@ export default function Board({
   diceStage = null,
   pendingRobberCoordinate = null,
 }: BoardProps) {
-  // Exact available viewport: prefer ResizeObserver container bounds when mounted in ZoomableBoard
-  const leftSidebarWidth = 0;
-  const isCompactHeight = height <= 520;
-  const hasMeasuredContainer =
-    typeof containerWidth === "number" &&
-    containerWidth > 0 &&
-    typeof containerHeight === "number" &&
-    containerHeight > 0;
-  const fallbackCanvasWidth = Math.max(280, width - leftSidebarWidth);
-
-  // Clearance for floating top bar (players + prompt banner) and bottom console (cards + actions)
-  // Ensures all 19 hexes and 9 coastal harbor ships are 100% visible on load without cropping
-  const topHudClearance = hudClearance?.top ?? (isCompactHeight ? 56 : isMobile ? 84 : 108);
-  const bottomConsoleClearance = hudClearance?.bottom ?? (isCompactHeight ? 64 : isMobile ? 100 : 128);
-  const verticalSafetyMargin = topHudClearance + bottomConsoleClearance;
-
-  const canvasWidth = hasMeasuredContainer ? containerWidth : fallbackCanvasWidth;
-  const canvasHeight = hasMeasuredContainer
-    ? Math.max(200, containerHeight)
-    : height;
-
-  const availableCanvasWidth = Math.max(280, canvasWidth);
-  const availableCanvasHeight = Math.max(
-    isCompactHeight ? 220 : 300,
-    canvasHeight - verticalSafetyMargin
-  );
-  const margin = isMobile ? 8 : 12;
-
-  const size = computeDefaultSize(
-    availableCanvasWidth - margin,
-    availableCanvasHeight - margin
-  );
-
-  // Optical center calibrated to Print 2:
-  // Nudged slightly down (+22px on desktop, +8px on mobile) so the top harbor ships
-  // sit comfortably below the prompt banner while the bottom harbor ships clear the console dock
-  const verticalOffset = hudClearance ? 0 : isCompactHeight ? 4 : isMobile ? 8 : 22;
-  const center: [number, number] = [
-    canvasWidth / 2,
-    topHudClearance + availableCanvasHeight / 2 + verticalOffset,
-  ];
+  const { canvasWidth, canvasHeight, size, center } = computeBoardLayout({
+    width,
+    height,
+    containerWidth,
+    containerHeight,
+    hudClearance,
+    isMobile,
+  });
 
   const lastRolledSum = useMemo(() => getLastRolledSum(gameState), [gameState]);
   const robberCoordKey = `${gameState.robber_coordinate}`;

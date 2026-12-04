@@ -117,9 +117,11 @@ import {
   electBotCoordinator,
   extractBatchTransitionFX,
   extractTransitionVisuals,
+  findLatestRollRecord,
   getActionDelayMs,
   getBotThinkDelayMs,
   getDiceOverlayDurationMs,
+  getMultiplayerPollIntervalMs,
   getRollSpinDurationMs,
   getSavedGameSpeed,
   saveGameSpeed,
@@ -286,6 +288,9 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
   const prevStateIndexRef = useRef<number | null>(null);
   const prevWinnerRef = useRef<Color | null>(null);
   const latestStateIndexRef = useRef<number | null>(null);
+  const lastShownRollIndexRef = useRef<number>(-1);
+  const gsRef = useRef<GameState | null>(null);
+  const perspectiveRef = useRef<Color | null>(null);
   const fxCounterRef = useRef<number>(1);
   const fxCleanupTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(
     new Set()
@@ -320,6 +325,8 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
   const lastBotTauntAtRef = useRef<number>(0);
 
   const gs = state.gameState;
+  gsRef.current = gs;
+  perspectiveRef.current = state.perspective;
   const topHudRef = useRef<HTMLDivElement>(null);
   const consoleRef = useRef<HTMLDivElement>(null);
   const shortcutsRef = useRef<HTMLElement>(null);
@@ -507,6 +514,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
     prevStateIndexRef.current = null;
     prevWinnerRef.current = null;
     latestStateIndexRef.current = null;
+    lastShownRollIndexRef.current = -1;
     nextBotReadyAtRef.current = 0;
     hasAbandonedRef.current = false;
     lastSeenMessageIdRef.current = 0;
@@ -637,71 +645,145 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
     })();
   }, [gameId, stateIndex, dispatch]);
 
-  // Real-time multiplayer polling (700ms) when waiting on peer human, peer bot coordinator, or while taken over
+  // Adaptive, non-overlapping multiplayer polling (250ms during human turns/trades,
+  // 350ms watching bots, 1500ms when tab is hidden) with lightweight ?since_index= fast-path
+  const isMultiplayerPollingActive = Boolean(
+    gameId &&
+      !replayMode &&
+      gs &&
+      !gs.winning_color &&
+      isMultiplayerGame &&
+      (() => {
+        const isBotTurn = gs.bot_colors.includes(gs.current_color);
+        const isAnotherHumanTurn =
+          !isBotTurn &&
+          (mySeatColor === null || gs.current_color !== mySeatColor);
+        const isTradeResolving = Boolean(
+          gs.is_resolving_trade ||
+            gs.current_prompt === "DECIDE_TRADE" ||
+            gs.current_prompt === "DECIDE_ACCEPTEES"
+        );
+        const isBotCoordinator = electBotCoordinator(gs, mySeatColor);
+        return (
+          (isBotTurn && !isBotCoordinator) ||
+          isAnotherHumanTurn ||
+          isTradeResolving ||
+          isMySeatTakenOver
+        );
+      })()
+  );
+
   useEffect(() => {
-    if (
-      !gameId ||
-      replayMode ||
-      !gs ||
-      gs.winning_color ||
-      !isMultiplayerGame
-    ) {
+    if (!gameId || !isMultiplayerPollingActive) {
       return;
     }
-    const isBotTurn = gs.bot_colors.includes(gs.current_color);
-    const isAnotherHumanTurn =
-      !isBotTurn &&
-      (mySeatColor === null || gs.current_color !== mySeatColor);
-    const isBotCoordinator = electBotCoordinator(gs, mySeatColor);
-    const shouldPoll =
-      (isBotTurn && !isBotCoordinator) ||
-      isAnotherHumanTurn ||
-      isMySeatTakenOver;
-
-    if (!shouldPoll) {
-      return;
-    }
-
-    const currBots = (gs.bot_colors || []).join(",");
-    const currTaken = (gs.taken_over_colors || []).join(",");
 
     let cancelled = false;
-    const interval = setInterval(async () => {
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let inFlight = false;
+
+    const getDelayMs = () => {
+      const current = gsRef.current;
+      const hidden =
+        typeof document !== "undefined" && document.visibilityState === "hidden";
+      if (!current) return hidden ? 1500 : 300;
+      return getMultiplayerPollIntervalMs(
+        current,
+        mySeatColor,
+        hidden,
+        isMySeatTakenOverRef.current
+      );
+    };
+
+    const scheduleNext = (delayMs: number) => {
+      if (cancelled) return;
+      if (timerId !== null) clearTimeout(timerId);
+      timerId = setTimeout(pollOnce, delayMs);
+    };
+
+    const pollOnce = async () => {
+      if (cancelled || inFlight) return;
+      const current = gsRef.current;
+      if (!current) {
+        scheduleNext(getDelayMs());
+        return;
+      }
+      inFlight = true;
       try {
-        const latest = await getState(gameId, "latest");
-        if (cancelled || latest.state_index < (latestStateIndexRef.current ?? 0)) return;
-        const latestBots = (latest.bot_colors || []).join(",");
-        const latestTaken = (latest.taken_over_colors || []).join(",");
+        const latest = await getState(gameId, "latest", {
+          sinceIndex: current.state_index,
+          takenOverColors: current.taken_over_colors,
+        });
+        if (cancelled) return;
+        const freshCurrent = gsRef.current ?? current;
         if (
-          latest.state_index !== gs.state_index ||
-          latestBots !== currBots ||
-          latestTaken !== currTaken
+          latest &&
+          latest.state_index >= (latestStateIndexRef.current ?? 0)
         ) {
-          dispatch({ type: ACTIONS.SET_GAME_STATE, data: latest });
+          const currBots = (freshCurrent.bot_colors || []).join(",");
+          const currTaken = (freshCurrent.taken_over_colors || []).join(",");
+          const latestBots = (latest.bot_colors || []).join(",");
+          const latestTaken = (latest.taken_over_colors || []).join(",");
           if (
-            latest.state_index > gs.state_index &&
-            getHumanColor(latest, state.perspective)
+            latest.state_index !== freshCurrent.state_index ||
+            latestBots !== currBots ||
+            latestTaken !== currTaken
           ) {
-            dispatchSnackbar(enqueueSnackbar, closeSnackbar, latest);
+            dispatch({ type: ACTIONS.SET_GAME_STATE, data: latest });
+            if (
+              latest.state_index > freshCurrent.state_index &&
+              getHumanColor(latest, perspectiveRef.current)
+            ) {
+              dispatchSnackbar(enqueueSnackbar, closeSnackbar, latest);
+            }
           }
         }
       } catch {
         // ignore transient network errors
+      } finally {
+        inFlight = false;
+        if (!cancelled) {
+          scheduleNext(getDelayMs());
+        }
       }
-    }, 700);
+    };
+
+    const handleWake = () => {
+      if (
+        cancelled ||
+        inFlight ||
+        (typeof document !== "undefined" &&
+          document.visibilityState === "hidden")
+      ) {
+        return;
+      }
+      scheduleNext(0);
+    };
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleWake);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", handleWake);
+    }
+
+    // Schedule first check using the adaptive interval (250ms peer/trade, 350ms bots, 700ms taken-over)
+    scheduleNext(getDelayMs());
 
     return () => {
       cancelled = true;
-      clearInterval(interval);
+      if (timerId !== null) clearTimeout(timerId);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleWake);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", handleWake);
+      }
     };
   }, [
     gameId,
-    replayMode,
-    gs,
-    isMultiplayerGame,
+    isMultiplayerPollingActive,
     mySeatColor,
-    isMySeatTakenOver,
-    state.perspective,
     dispatch,
     enqueueSnackbar,
     closeSnackbar,
@@ -895,6 +977,11 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
       prevStateRef.current = gs;
       prevStateIndexRef.current = gs.state_index;
       prevWinnerRef.current = gs.winning_color;
+      const initialRecords = gs.action_records || [];
+      const initialRoll = findLatestRollRecord(initialRecords);
+      lastShownRollIndexRef.current = initialRoll
+        ? initialRecords.lastIndexOf(initialRoll)
+        : -1;
 
       if (!replayMode && gs.state_index === 0) {
         if (introTimerRef.current) clearTimeout(introTimerRef.current);
@@ -950,6 +1037,17 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
         activeLang
       );
       const latestRecord = latestActionRecord;
+      const allRecords = gs.action_records || [];
+      const batchRollRecord = findLatestRollRecord(batchFx.newRecords);
+      const batchRollIndex = batchRollRecord
+        ? allRecords.lastIndexOf(batchRollRecord)
+        : -1;
+      const hasNewRoll = Boolean(
+        batchRollRecord && batchRollIndex > lastShownRollIndexRef.current
+      );
+      const isRollLatest = Boolean(
+        hasNewRoll && batchRollRecord && latestRecord === batchRollRecord
+      );
       const gainedCards = getCardGains(prevStateRef.current, gs, localTargetColor);
       if (gainedCards.length) {
         const batchId = fxCounterRef.current++;
@@ -966,7 +1064,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
           return [{ id: batchId, cards: gainedCards }];
         });
       }
-      playActionRecordSound(latestRecord);
+      playActionRecordSound(hasNewRoll && batchRollRecord ? batchRollRecord : latestRecord);
       if (gs.winning_color && !prevWinnerRef.current) {
         playVictorySound();
       }
@@ -997,7 +1095,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
           amount: y.amount,
         }));
         const createdIds = new Set(createdYields.map((y) => y.id));
-        const revealDelay = latestRecord?.[0][1] === "ROLL" ? getRollSpinDurationMs(gameSpeedRef.current) : 0;
+        const revealDelay = isRollLatest ? getRollSpinDurationMs(gameSpeedRef.current) : 0;
         const t = setTimeout(() => {
           fxCleanupTimersRef.current.delete(t);
           setYieldFX((prev) => [...prev.slice(-10), ...createdYields]);
@@ -1056,28 +1154,30 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
         }, TURN_TRANSITION_MS);
       }
 
-      if (latestRecord && latestRecord[0]) {
-        const visuals = extractTransitionVisuals(latestRecord);
-        const actorColor = latestRecord[0][0];
-        const actorName = resolvePlayerDisplayName(
-          gs,
-          actorColor,
-          activeColorMeta[actorColor]?.label || actorColor
-        );
-
-        if (visuals.rollDice) {
+      // Trigger DiceRollOverlay for ANY new ROLL in the transition batch (even if
+      // subsequent actions like DISCARD_RESOURCE or END_TURN landed in the same poll)
+      if (hasNewRoll && batchRollRecord) {
+        const rollVisuals = extractTransitionVisuals(batchRollRecord);
+        if (rollVisuals.rollDice) {
+          lastShownRollIndexRef.current = batchRollIndex;
           if (diceSettleTimerRef.current) clearTimeout(diceSettleTimerRef.current);
           if (diceSpinTimerRef.current) clearTimeout(diceSpinTimerRef.current);
           if (diceHideTimerRef.current) clearTimeout(diceHideTimerRef.current);
 
-          const snapshotBeforeRoll = prevStateRef.current;
+          const rollActorColor = rollVisuals.rollColor ?? batchRollRecord[0][0];
+          const rollActorName = resolvePlayerDisplayName(
+            gs,
+            rollActorColor,
+            activeColorMeta[rollActorColor]?.label || rollActorColor
+          );
+          const snapshotBeforeRoll = isRollLatest ? prevStateRef.current : null;
           setDiceStage({
             open: true,
             rolling: true,
             settling: false,
-            dice: visuals.rollDice,
-            rollerName: actorName,
-            rollerColor: visuals.rollColor ?? actorColor,
+            dice: rollVisuals.rollDice,
+            rollerName: rollActorName,
+            rollerColor: rollActorColor,
             preRollState: snapshotBeforeRoll,
           });
 
@@ -1111,6 +1211,11 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
             setDiceStage(null);
           }, overlayMs);
         }
+      }
+
+      if (latestRecord && latestRecord[0]) {
+        const visuals = extractTransitionVisuals(latestRecord);
+        const actorColor = latestRecord[0][0];
 
         if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
         setSpotlightToast({
@@ -1120,7 +1225,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
         });
         toastTimerRef.current = setTimeout(() => {
           setSpotlightToast(null);
-        }, 3600 + (visuals.rollDice ? getRollSpinDurationMs(gameSpeedRef.current) : 0));
+        }, 3600 + (hasNewRoll ? getRollSpinDurationMs(gameSpeedRef.current) : 0));
 
         if (
           visuals.recentNodeId !== null ||
@@ -1360,13 +1465,19 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
 
       const returnedLastRecord =
         nextState.action_records?.[nextState.action_records.length - 1];
-      const requiresLocalHumanPrompt =
-        !nextState.bot_colors.includes(nextState.current_color) &&
-        (mySeatColor === null || nextState.current_color === mySeatColor);
+      const requiresHumanPrompt = !nextState.bot_colors.includes(
+        nextState.current_color
+      );
+      const isTradeResolution =
+        nextState.current_prompt === "DECIDE_TRADE" ||
+        nextState.current_prompt === "DECIDE_ACCEPTEES";
       const holdMs = getActionDelayMs(
         returnedLastRecord,
         gameSpeedRef.current,
-        { requiresLocalHumanPrompt }
+        {
+          requiresLocalHumanPrompt: requiresHumanPrompt,
+          isTradeResolution,
+        }
       );
       nextBotReadyAtRef.current = Date.now() + holdMs;
 
@@ -1377,12 +1488,29 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
       }
     };
 
+    const isTradeDecisionPrompt =
+      gs.current_prompt === "DECIDE_TRADE" ||
+      gs.current_prompt === "DECIDE_ACCEPTEES";
     const thinkKey = `${gameId}:${gs.state_index}:${gameSpeed}`;
     if (thinkDeadlineRef.current.key !== thinkKey) {
-      thinkDeadlineRef.current = { key: thinkKey, at: Date.now() + getBotThinkDelayMs(gs.state_index, gameSpeed) };
+      thinkDeadlineRef.current = {
+        key: thinkKey,
+        at:
+          Date.now() +
+          getBotThinkDelayMs(gs.state_index, gameSpeed, {
+            isTradeDecision: isTradeDecisionPrompt,
+          }),
+      };
     }
-    const remainingHold = Math.max(0, nextBotReadyAtRef.current - Date.now(), thinkDeadlineRef.current.at - Date.now());
-    if (gameSpeed === "slow" && remainingHold > 0) setIsBotThinking(true);
+    const rawHold = Math.max(
+      0,
+      nextBotReadyAtRef.current - Date.now(),
+      thinkDeadlineRef.current.at - Date.now()
+    );
+    const remainingHold = isTradeDecisionPrompt ? Math.min(rawHold, 550) : rawHold;
+    if (gameSpeed === "slow" && remainingHold > 0 && !isTradeDecisionPrompt) {
+      setIsBotThinking(true);
+    }
     let timer: ReturnType<typeof setTimeout> | null = null;
     if (remainingHold === 0) {
       runBotStep();
