@@ -96,11 +96,14 @@ export function getDiceOverlayDurationMs(speed: GameSpeed): number {
 export function getActionDelayMs(
   record: GameActionRecord | undefined,
   speed: GameSpeed,
-  options?: { requiresLocalHumanPrompt?: boolean }
+  options?: { requiresLocalHumanPrompt?: boolean; isTradeResolution?: boolean }
 ): number {
   const mult = getSpeedMultiplier(speed);
   if (options?.requiresLocalHumanPrompt) {
     return Math.min(500, Math.round(250 * mult));
+  }
+  if (options?.isTradeResolution) {
+    return Math.min(550, Math.round(350 * mult));
   }
   if (!record || !record[0]) {
     return Math.round(1300 * mult);
@@ -112,15 +115,69 @@ export function getActionDelayMs(
       return Math.round(1300 * mult);
     case "DISCARD_RESOURCE":
       return Math.round(800 * mult);
-    case "OFFER_TRADE":
     case "ACCEPT_TRADE":
     case "REJECT_TRADE":
+      return Math.min(650, Math.round(450 * mult));
+    case "OFFER_TRADE":
     case "CONFIRM_TRADE":
     case "CANCEL_TRADE":
       return Math.round(1900 * mult);
     default:
       return Math.round(2400 * mult);
   }
+}
+
+/**
+ * Scans a slice of newly arrived action records and returns the most recent valid
+ * ROLL record (with a 2-die result pair), even if subsequent actions landed in the
+ * same multiplayer poll batch (e.g. [ROLL, DISCARD_RESOURCE] or [ROLL, END_TURN]).
+ */
+export function findLatestRollRecord(
+  records: GameActionRecord[] | undefined
+): GameActionRecord | null {
+  if (!records || records.length === 0) return null;
+  for (let i = records.length - 1; i >= 0; i--) {
+    const rec = records[i];
+    if (
+      rec?.[0]?.[1] === "ROLL" &&
+      Array.isArray(rec[1]) &&
+      rec[1].length === 2
+    ) {
+      return rec;
+    }
+  }
+  return null;
+}
+
+/**
+ * Adaptive multiplayer poll delay (ms):
+ * - 250ms during human-to-human turns & active trade negotiations for snappy interaction
+ * - 350ms when watching bot turns as a non-coordinator so every ROLL is caught cleanly
+ * - 1500ms when browser tab is hidden to conserve battery/bandwidth
+ */
+export function getMultiplayerPollIntervalMs(
+  gameState: Pick<
+    GameState,
+    "bot_colors" | "current_color" | "current_prompt" | "is_resolving_trade"
+  >,
+  mySeatColor: Color | null,
+  isTabHidden = false,
+  isTakenOver = false
+): number {
+  if (isTabHidden) return 1500;
+  if (isTakenOver) return 700;
+  if (
+    gameState.is_resolving_trade ||
+    gameState.current_prompt === "DECIDE_TRADE" ||
+    gameState.current_prompt === "DECIDE_ACCEPTEES"
+  ) {
+    return 250;
+  }
+  const isBotTurn = gameState.bot_colors.includes(gameState.current_color);
+  if (!isBotTurn && (mySeatColor === null || gameState.current_color !== mySeatColor)) {
+    return 250;
+  }
+  return 350;
 }
 
 export type TransitionVisuals = {
@@ -722,6 +779,11 @@ export function extractBatchTransitionFX(
 }
 
 /** Stable variation keeps re-renders from restarting a bot's thinking deadline. */
-export function getBotThinkDelayMs(stateIndex: number, speed: GameSpeed): number {
+export function getBotThinkDelayMs(
+  stateIndex: number,
+  speed: GameSpeed,
+  options?: { isTradeDecision?: boolean }
+): number {
+  if (options?.isTradeDecision) return 0;
   return speed === "slow" ? 1600 + (stateIndex % 5) * 325 : 0;
 }

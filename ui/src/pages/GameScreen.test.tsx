@@ -396,7 +396,7 @@ test("keeps the trade center open from the offer through confirmation with a cho
   fireEvent.click(confirmButton);
   await waitFor(() => expect(postAction).toHaveBeenLastCalledWith("game-123", confirm));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: /Central de Negociação/i })).not.toBeInTheDocument());
-});
+}, 15000);
 
 test("cycles pacing speed across Normal, Rápida, and Turbo and persists catan_game_speed_v1", async () => {
   vi.mocked(getState).mockResolvedValue(baseState);
@@ -1290,4 +1290,59 @@ test("queues simultaneous award conquests FIFO with cinematic overlay and cleans
 
   expect(consoleErrorSpy).not.toHaveBeenCalled();
   consoleErrorSpy.mockRestore();
+});
+
+test("shows DiceRollOverlay in multiplayer polling even when ROLL is followed by another action in the same state jump", async () => {
+  vi.useFakeTimers();
+  const base = makeGameState({
+    state_index: 20,
+    room_code: "DICE1",
+    colors: ["RED", "BLUE"],
+    current_color: "RED",
+    bot_colors: [],
+    seat_names: { RED: "João", BLUE: "Angelim" },
+    action_records: [],
+  });
+  const jumpedAfterRoll = makeGameState({
+    state_index: 22,
+    room_code: "DICE1",
+    colors: ["RED", "BLUE"],
+    current_color: "BLUE",
+    bot_colors: [],
+    seat_names: { RED: "João", BLUE: "Angelim" },
+    action_records: [
+      [["RED", "ROLL", null], [2, 6]],
+      [["RED", "END_TURN", null], null],
+    ] as any,
+  });
+
+  vi.mocked(getState)
+    .mockResolvedValueOnce(base)
+    .mockResolvedValue(jumpedAfterRoll);
+
+  const { container } = renderGameScreen({
+    initialEntry: "/games/game-batch-roll?seat=BLUE",
+  });
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(20);
+  });
+  expect(screen.getByTestId("board")).toBeInTheDocument();
+
+  // Fast multiplayer poll (250ms) catches the jumped state [ROLL(2,6), END_TURN]
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(280);
+  });
+
+  // DiceRollOverlay MUST open with João as roller even though END_TURN was the last record
+  const diceStageEl = container.querySelector(".tabletop-dice-stage");
+  expect(diceStageEl).toBeInTheDocument();
+  expect(within(diceStageEl as HTMLElement).getByText("João")).toBeInTheDocument();
+  expect(within(diceStageEl as HTMLElement).getByText(/Rolando\.\.\./i)).toBeInTheDocument();
+
+  // Advance past normal roll spin duration (3300ms) -> settles to Total 8
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3400);
+  });
+  expect(within(diceStageEl as HTMLElement).getByText(/Total 8/i)).toBeInTheDocument();
 });

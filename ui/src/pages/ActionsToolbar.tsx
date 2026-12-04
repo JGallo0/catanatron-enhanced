@@ -61,7 +61,7 @@ import type {
   ResourceCard,
 } from "../utils/api.types";
 import { getHumanColor, playerKey } from "../utils/stateUtils";
-import { postAction } from "../utils/apiClient";
+import { getState, postAction } from "../utils/apiClient";
 import { playInvalidActionSound } from "../utils/soundEffects";
 import { useDiscardBatchSubmission } from "../hooks/useDiscardBatchSubmission";
 
@@ -120,6 +120,8 @@ export default function ActionsToolbar({
   const [tradeDecisionMinimized, setTradeDecisionMinimized] = useState(false);
   const [costsModalOpen, setCostsModalOpen] = useState(false);
   const { isSubmitting, submitDiscardBatch } = useDiscardBatchSubmission();
+  const [isActionSubmitting, setIsActionSubmitting] = useState(false);
+  const actionInFlightRef = useRef(false);
   const { skin: pieceSkin } = usePieceSkin();
 
   const {
@@ -160,17 +162,44 @@ export default function ActionsToolbar({
 
   const executeGameAction = useCallback(
     async (action?: GameAction) => {
-      if (!resolvedGameId) return;
+      if (!resolvedGameId || actionInFlightRef.current) return;
+      actionInFlightRef.current = true;
+      setIsActionSubmitting(true);
       try {
         const nextState = await postAction(resolvedGameId, action);
         dispatch({ type: ACTIONS.SET_GAME_STATE, data: nextState });
         dispatchSnackbar(enqueueSnackbar, closeSnackbar, nextState);
       } catch (err) {
         playInvalidActionSound();
+        // If an online action succeeded server-side right before a transient drop,
+        // re-sync latest state cleanly so dice rolls / turn transitions aren't missed.
+        if (
+          !resolvedGameId.startsWith("local-") &&
+          typeof getState === "function"
+        ) {
+          try {
+            const synced = await getState(resolvedGameId, "latest");
+            if (synced && synced.state_index > gameState.state_index) {
+              dispatch({ type: ACTIONS.SET_GAME_STATE, data: synced });
+              return;
+            }
+          } catch {
+            // ignore secondary sync failure
+          }
+        }
         throw err;
+      } finally {
+        actionInFlightRef.current = false;
+        setIsActionSubmitting(false);
       }
     },
-    [resolvedGameId, dispatch, enqueueSnackbar, closeSnackbar]
+    [
+      resolvedGameId,
+      gameState.state_index,
+      dispatch,
+      enqueueSnackbar,
+      closeSnackbar,
+    ]
   );
 
   const isRoll =
@@ -827,7 +856,8 @@ export default function ActionsToolbar({
               disabled={
                 gameState.is_initial_build_phase ||
                 isRoadBuilding ||
-                isSubmitting
+                isSubmitting ||
+                isActionSubmitting
               }
               onClick={ctaConfig.onClick}
               className={cn("cu-cta-orb", `cu-cta-orb--${ctaConfig.variant}`, { "cu-cta-orb--robber": isMoveRobber && isInteractiveTurn && !isRollingDice })}

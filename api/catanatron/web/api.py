@@ -1239,8 +1239,49 @@ def reclaim_game_endpoint(game_id: str):
 @bp.route("/games/<string:game_id>/states/<string:state_index>", methods=("GET",))
 def get_game_endpoint(game_id, state_index):
     parsed_state_index = _parse_state_index(state_index)
+    no_store_headers = (
+        {
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
+        }
+        if parsed_state_index is None
+        else None
+    )
     if parsed_state_index is None:
-        maybe_promote_disconnected_seats(game_id)
+        promoted = maybe_promote_disconnected_seats(game_id)
+        raw_since = request.args.get("since_index")
+        if raw_since is not None and not promoted:
+            try:
+                since_idx = int(raw_since)
+            except ValueError:
+                since_idx = None
+            if since_idx is not None:
+                stored = db.session.get(StoredGame, game_id)
+                if stored is not None and stored.head_index == since_idx:
+                    req_taken = request.args.get("taken")
+                    taken_matches = True
+                    if req_taken is not None:
+                        seat_meta = load_game_seat_metadata(stored)
+                        current_taken = ",".join(
+                            sorted(
+                                c
+                                for c, m in seat_meta.items()
+                                if m.get("taken_over_by_bot")
+                            )
+                        )
+                        taken_matches = current_taken == req_taken
+                    if taken_matches:
+                        return Response(
+                            response=json.dumps(
+                                {
+                                    "unchanged": True,
+                                    "state_index": stored.head_index,
+                                }
+                            ),
+                            status=200,
+                            mimetype="application/json",
+                            headers=no_store_headers,
+                        )
     game = get_game_state(game_id, parsed_state_index)
     if game is None:
         abort(404, description="Resource not found")
@@ -1250,6 +1291,7 @@ def get_game_endpoint(game_id, state_index):
         response=json.dumps(view),
         status=200,
         mimetype="application/json",
+        headers=no_store_headers,
     )
 
 
