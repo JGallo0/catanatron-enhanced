@@ -6,6 +6,17 @@ Este documento consolida **todo o histórico, arquitetura, decisões de design e
 
 ## 1. Visão Geral e Objetivos
 
+### Sistema de Rankings por Temporada, Bots Oficiais, Pontos Corridos e Títulos — 04/12/2026
+- **Temporadas anuais (Horário de Brasília `America/Sao_Paulo`, UTC-3):**
+  - `test` (**Temporada Teste**): todas as partidas concluídas até `31/12/2026 23:59:59 BRT` (`finished_at <= 1798772399`).
+  - `season_1` (**Temporada 1 — 2027**): `01/01/2027 00:00:00` a `31/12/2027 23:59:59 BRT`, com suporte automático a temporadas anuais futuras (`season_2` em 2028, etc.) e visão `all` (**Geral / Todos os tempos**).
+- **Escopo estrito de Ranking (somente Multiplayer):** Todos os 4 rankings (Vitórias Humanos, Vitórias + IAs, Pontos Corridos e Títulos) contabilizam **apenas partidas `MULTIPLAYER`** da temporada selecionada. Partidas `SOLO` continuam registradas normalmente no Histórico e nas estatísticas pessoais de desbloqueio de cosméticos.
+- **4 Tabelas + Histórico em `LeaderboardModal.tsx` (`GET /api/leaderboard?season=<id>` & `GET /api/matches?season=<id>` + paridade offline em `localEngine.ts`):**
+  - **🏆 Vitórias (Humanos):** Apenas usuários cadastrados (`USER`).
+  - **🤖 Vitórias (+ IAs):** Usuários cadastrados + bots oficiais da edição (`OFFICIAL_BOT_NAMES`, exibidos com selo `🤖 IA` e avatar oficial); bots de abandono (`"<Nome> (Bot)"`) e convidados (`GUEST`) não entram nos rankings.
+  - **📈 Pontos Corridos:** Soma direta de `victory_points` reais nas partidas Multiplayer da temporada (`Total PV`, `Média PV`, `Partidas`, `Vitórias`), humanos e bots oficiais juntos.
+  - **🏅 Títulos (Maior Estrada & Maior Exército):** Persistência de `has_longest_road` e `has_largest_army` em `match_participants` (com migração idempotente `ALTER TABLE` + backfill de `games.head_state` em `ensure_schema_columns`), subfiltros rápidos (`Todos os Títulos`, `🛣️ Maior Estrada`, `⚔️ Maior Exército`) e selos `🛣️`/`⚔️` nos chips do Histórico de Partidas.
+
 ### Sincronização multiplayer, rolagem de dados garantida e trocas rápidas — 04/12/2026
 - **Detecção de `ROLL` em lotes (`tabletopPacing.ts` + `GameScreen.tsx`):** `findLatestRollRecord(batchFx.newRecords)` procura a rolagem mais recente dentro de **todos** os registros novos de cada atualização de estado (deduplicado por índice em `action_records`), garantindo que o `DiceRollOverlay` e o som de dados disparem mesmo quando `state_index` avança 2+ passos entre polls (ex.: `[ROLL, DISCARD_RESOURCE]` ou `[ROLL, END_TURN]`).
 - **Fast-path anti-cache no backend (`api.py` + espelho `api/` + `apiClient.ts`):** `GET /api/games/<id>/states/latest` retorna `Cache-Control: no-store, no-cache, must-revalidate` e aceita `?since_index=<N>&taken=<csv>`, devolvendo `{"unchanged": true, "state_index": N}` em 1 consulta PK sem reconstruir o grafo Python/JSON quando nada mudou.

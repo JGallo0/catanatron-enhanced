@@ -36,6 +36,7 @@ from catanatron.web.models import (
     filter_unlocked_avatar_config,
     get_game_state,
     get_leaderboard,
+    get_leaderboard_bundle,
     get_match_history,
     get_room_by_game_id,
     get_user_stats,
@@ -1458,14 +1459,22 @@ def post_game_message_endpoint(game_id: str):
 @bp.route("/leaderboard", methods=("GET",))
 def get_leaderboard_endpoint():
     limit = min(max(request.args.get("limit", 100, type=int), 1), 200)
-    return jsonify({"leaderboard": get_leaderboard(limit=limit)})
+    season = request.args.get("season")
+    return jsonify(get_leaderboard_bundle(season_id=season, limit=limit))
 
 
 @bp.route("/matches", methods=("GET",))
 def get_matches_endpoint():
     username = request.args.get("username")
+    season = request.args.get("season")
     limit = min(max(request.args.get("limit", 30, type=int), 1), 100)
-    return jsonify({"matches": get_match_history(username=username, limit=limit)})
+    return jsonify(
+        {
+            "matches": get_match_history(
+                username=username, limit=limit, season_id=season
+            )
+        }
+    )
 
 
 @bp.route("/stress-test", methods=["GET"])

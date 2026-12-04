@@ -10,6 +10,7 @@ import string
 import time
 import uuid
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 
 from catanatron.game import Game
 from catanatron.models.map import TOURNAMENT_MAP, build_map
@@ -420,6 +421,8 @@ class StoredMatchParticipant(Base):
     display_name = Column(String(64), nullable=False)
     victory_points = Column(Integer, nullable=False, default=0)
     is_winner = Column(Boolean, nullable=False, default=False)
+    has_longest_road = Column(Boolean, nullable=False, default=False)
+    has_largest_army = Column(Boolean, nullable=False, default=False)
 
 
 db = SQLAlchemy(metadata=metadata)
@@ -1113,6 +1116,22 @@ def ensure_schema_columns(engine) -> None:
         if "seat_metadata_json" not in game_cols:
             alter_statements.append("ALTER TABLE games ADD COLUMN seat_metadata_json TEXT")
 
+    added_award_cols = False
+    if "match_participants" in tables:
+        part_cols = {
+            col["name"] for col in inspector.get_columns("match_participants")
+        }
+        if "has_longest_road" not in part_cols:
+            alter_statements.append(
+                "ALTER TABLE match_participants ADD COLUMN has_longest_road BOOLEAN DEFAULT FALSE"
+            )
+            added_award_cols = True
+        if "has_largest_army" not in part_cols:
+            alter_statements.append(
+                "ALTER TABLE match_participants ADD COLUMN has_largest_army BOOLEAN DEFAULT FALSE"
+            )
+            added_award_cols = True
+
     if alter_statements:
         with engine.begin() as conn:
             for stmt in alter_statements:
@@ -1123,6 +1142,46 @@ def ensure_schema_columns(engine) -> None:
                         "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub)"
                     )
                 )
+            if added_award_cols and "games" in tables:
+                _backfill_match_participant_awards(conn)
+
+
+def _backfill_match_participant_awards(conn) -> None:
+    """Best-effort backfill of longest road / largest army on historical matches from stored games."""
+    try:
+        rows = conn.execute(
+            text(
+                "SELECT m.game_id, g.head_state "
+                "FROM matches m JOIN games g ON g.uuid = m.game_id"
+            )
+        ).fetchall()
+    except Exception:
+        return
+
+    for game_id, head_state_raw in rows:
+        try:
+            doc = json.loads(head_state_raw or "{}")
+            colors = doc.get("colors") or []
+            pstate = doc.get("player_state") or {}
+            for idx, color_name in enumerate(colors):
+                has_road = bool(pstate.get(f"P{idx}_HAS_ROAD"))
+                has_army = bool(pstate.get(f"P{idx}_HAS_ARMY"))
+                if has_road or has_army:
+                    conn.execute(
+                        text(
+                            "UPDATE match_participants "
+                            "SET has_longest_road = :road, has_largest_army = :army "
+                            "WHERE game_id = :gid AND color = :color"
+                        ),
+                        {
+                            "road": has_road,
+                            "army": has_army,
+                            "gid": game_id,
+                            "color": str(color_name),
+                        },
+                    )
+        except Exception:
+            continue
 
 
 def _normalize_username(username: str) -> str:
@@ -1678,6 +1737,13 @@ def record_completed_match(game: Game, session_param=None) -> StoredMatch | None
         else:
             dname = meta.get("display_name") or "Explorador da Ilha"
         vps = int(get_actual_victory_points(game.state, player.color))
+        p_idx = game.state.color_to_index.get(player.color)
+        has_road = bool(
+            p_idx is not None and game.state.player_state.get(f"P{p_idx}_HAS_ROAD")
+        )
+        has_army = bool(
+            p_idx is not None and game.state.player_state.get(f"P{p_idx}_HAS_ARMY")
+        )
         is_win = c == win_color_str
         if is_win:
             winner_name = dname
@@ -1694,6 +1760,8 @@ def record_completed_match(game: Game, session_param=None) -> StoredMatch | None
                 display_name=str(dname)[:64],
                 victory_points=vps,
                 is_winner=is_win,
+                has_longest_road=has_road,
+                has_largest_army=has_army,
             )
         )
 
@@ -1759,72 +1827,315 @@ def get_user_stats(username: str) -> dict:
     }
 
 
-def _build_leaderboard_rows() -> list[dict]:
-    users = db.session.query(StoredUser).all()
-    participants = (
-        db.session.query(StoredMatchParticipant).filter_by(seat_kind="USER").all()
-    )
-    counts: dict[str, list[int]] = {}
-    for p in participants:
-        if not p.username:
-            continue
-        bucket = counts.setdefault(p.username, [0, 0])  # [wins, games]
-        bucket[1] += 1
-        if p.is_winner:
-            bucket[0] += 1
+BRT_TZ = timezone(timedelta(hours=-3))
+FIRST_ANNUAL_SEASON_YEAR = 2027
 
-    board = []
-    for u in users:
-        wins, games_played = counts.get(u.username, [0, 0])
-        losses = max(0, games_played - wins)
-        win_rate = (
-            round((wins / games_played) * 100.0, 1) if games_played > 0 else 0.0
+
+def _brt_year_start_ts(year: int) -> int:
+    return int(datetime(year, 1, 1, 0, 0, 0, tzinfo=BRT_TZ).timestamp())
+
+
+def _brt_year_end_ts(year: int) -> int:
+    return _brt_year_start_ts(year + 1) - 1
+
+
+def get_active_season_id(now: int | None = None) -> str:
+    ts = int(now if now is not None else time.time())
+    brt_year = datetime.fromtimestamp(ts, tz=BRT_TZ).year
+    if brt_year < FIRST_ANNUAL_SEASON_YEAR:
+        return "test"
+    return f"season_{brt_year - FIRST_ANNUAL_SEASON_YEAR + 1}"
+
+
+def list_available_seasons(
+    now: int | None = None,
+    match_timestamps: list[int] | None = None,
+) -> list[dict]:
+    """Build ordered season catalog: Test (<= 31/12/2026), Season 1 (2027), future years, and All-Time."""
+    ts = int(now if now is not None else time.time())
+    current_year = datetime.fromtimestamp(ts, tz=BRT_TZ).year
+    active_id = get_active_season_id(ts)
+
+    max_year = max(FIRST_ANNUAL_SEASON_YEAR, current_year)
+    for m_ts in match_timestamps or []:
+        try:
+            y = datetime.fromtimestamp(int(m_ts), tz=BRT_TZ).year
+            if y > max_year:
+                max_year = y
+        except Exception:
+            continue
+
+    seasons: list[dict] = [
+        {
+            "id": "test",
+            "label_pt": "Temporada Teste (até 31/12/2026)",
+            "label_en": "Test Season (through Dec 31, 2026)",
+            "starts_at": None,
+            "ends_at": _brt_year_end_ts(2026),
+            "is_current": active_id == "test",
+        }
+    ]
+    for year in range(FIRST_ANNUAL_SEASON_YEAR, max_year + 1):
+        num = year - FIRST_ANNUAL_SEASON_YEAR + 1
+        sid = f"season_{num}"
+        seasons.append(
+            {
+                "id": sid,
+                "label_pt": f"Temporada {num} ({year})",
+                "label_en": f"Season {num} ({year})",
+                "starts_at": _brt_year_start_ts(year),
+                "ends_at": _brt_year_end_ts(year),
+                "is_current": active_id == sid,
+            }
         )
+    seasons.append(
+        {
+            "id": "all",
+            "label_pt": "Geral (Todos os tempos)",
+            "label_en": "All-Time",
+            "starts_at": None,
+            "ends_at": None,
+            "is_current": False,
+        }
+    )
+    return seasons
+
+
+def resolve_season_bounds(
+    season_id: str | None,
+    now: int | None = None,
+    match_timestamps: list[int] | None = None,
+) -> tuple[str, int | None, int | None, list[dict]]:
+    seasons = list_available_seasons(now=now, match_timestamps=match_timestamps)
+    by_id = {s["id"]: s for s in seasons}
+    raw = (season_id or "").strip().lower()
+    if not raw:
+        raw = get_active_season_id(now=now)
+    chosen = by_id.get(raw) or by_id.get(get_active_season_id(now=now)) or seasons[0]
+    return chosen["id"], chosen["starts_at"], chosen["ends_at"], seasons
+
+
+def _empty_ranking_bucket() -> dict[str, int]:
+    return {
+        "wins": 0,
+        "games": 0,
+        "total_vp": 0,
+        "longest_road": 0,
+        "largest_army": 0,
+    }
+
+
+def _make_ranking_row(
+    *,
+    entry_id: str,
+    username: str | None,
+    display_name: str,
+    is_bot: bool,
+    avatar_config: dict,
+    stats: dict[str, int],
+) -> dict:
+    games_played = stats["games"]
+    wins = stats["wins"]
+    losses = max(0, games_played - wins)
+    win_rate = round((wins / games_played) * 100.0, 1) if games_played > 0 else 0.0
+    total_vp = stats["total_vp"]
+    avg_vp = round(total_vp / games_played, 2) if games_played > 0 else 0.0
+    road = stats["longest_road"]
+    army = stats["largest_army"]
+    return {
+        "id": entry_id,
+        "username": username,
+        "display_name": display_name,
+        "is_bot": is_bot,
+        "avatar_config": avatar_config,
+        "wins": wins,
+        "losses": losses,
+        "games_played": games_played,
+        "win_rate": win_rate,
+        "total_vp": total_vp,
+        "avg_vp": avg_vp,
+        "longest_road_titles": road,
+        "largest_army_titles": army,
+        "total_awards": road + army,
+    }
+
+
+def _assign_ranks(rows: list[dict]) -> list[dict]:
+    ranked: list[dict] = []
+    for idx, item in enumerate(rows, start=1):
+        copy = dict(item)
+        copy["rank"] = idx
+        ranked.append(copy)
+    return ranked
+
+
+def get_leaderboard_bundle(
+    season_id: str | None = None,
+    limit: int = 100,
+    now: int | None = None,
+) -> dict:
+    """Compute all Multiplayer-only rankings for the selected season (wins humans, wins + AIs, points, awards)."""
+    all_mp_matches = (
+        db.session.query(StoredMatch)
+        .filter(StoredMatch.mode == "MULTIPLAYER")
+        .all()
+    )
+    match_timestamps = [m.finished_at for m in all_mp_matches]
+    resolved_season, starts_at, ends_at, seasons = resolve_season_bounds(
+        season_id, now=now, match_timestamps=match_timestamps
+    )
+
+    season_match_ids = [
+        m.game_id
+        for m in all_mp_matches
+        if (starts_at is None or m.finished_at >= starts_at)
+        and (ends_at is None or m.finished_at <= ends_at)
+    ]
+
+    users = db.session.query(StoredUser).all()
+    participants: list[StoredMatchParticipant] = (
+        db.session.query(StoredMatchParticipant)
+        .filter(StoredMatchParticipant.game_id.in_(season_match_ids))
+        .all()
+        if season_match_ids
+        else []
+    )
+
+    human_counts: dict[str, dict[str, int]] = {}
+    bot_counts: dict[str, dict[str, int]] = {}
+    official_bot_set = set(OFFICIAL_BOT_NAMES)
+
+    for p in participants:
+        if p.seat_kind == "USER" and p.username:
+            bucket = human_counts.setdefault(p.username, _empty_ranking_bucket())
+        elif p.seat_kind == "BOT" and p.display_name in official_bot_set:
+            bucket = bot_counts.setdefault(p.display_name, _empty_ranking_bucket())
+        else:
+            continue
+
+        bucket["games"] += 1
+        bucket["total_vp"] += int(p.victory_points or 0)
+        if p.is_winner:
+            bucket["wins"] += 1
+        if getattr(p, "has_longest_road", False):
+            bucket["longest_road"] += 1
+        if getattr(p, "has_largest_army", False):
+            bucket["largest_army"] += 1
+
+    human_rows: list[dict] = []
+    for u in users:
+        stats = human_counts.get(u.username, _empty_ranking_bucket())
         try:
             avatar_cfg = sanitize_avatar_config(json.loads(u.avatar_json or "{}"))
         except Exception:
             avatar_cfg = {}
-        board.append(
-            {
-                "username": u.username,
-                "display_name": u.display_name,
-                "avatar_config": avatar_cfg,
-                "wins": wins,
-                "losses": losses,
-                "games_played": games_played,
-                "win_rate": win_rate,
-            }
+        human_rows.append(
+            _make_ranking_row(
+                entry_id=u.username,
+                username=u.username,
+                display_name=u.display_name,
+                is_bot=False,
+                avatar_config=avatar_cfg,
+                stats=stats,
+            )
         )
 
-    board.sort(
-        key=lambda item: (
+    bot_rows: list[dict] = []
+    for bot_name in OFFICIAL_BOT_NAMES:
+        stats = bot_counts.get(bot_name)
+        if not stats or stats["games"] <= 0:
+            continue
+        bot_rows.append(
+            _make_ranking_row(
+                entry_id=f"bot:{bot_name}",
+                username=None,
+                display_name=bot_name,
+                is_bot=True,
+                avatar_config=dict(BOT_AVATAR_BY_NAME.get(bot_name) or {}),
+                stats=stats,
+            )
+        )
+
+    def _wins_sort_key(item: dict):
+        return (
             -item["wins"],
             -item["win_rate"],
             -item["games_played"],
-            item["username"],
+            (item["username"] or item["display_name"]).lower(),
         )
+
+    wins_humans_sorted = sorted(human_rows, key=_wins_sort_key)
+    wins_all_sorted = sorted(human_rows + bot_rows, key=_wins_sort_key)
+
+    active_all_rows = [r for r in (human_rows + bot_rows) if r["games_played"] > 0]
+    points_sorted = sorted(
+        active_all_rows,
+        key=lambda item: (
+            -item["total_vp"],
+            -item["wins"],
+            -item["avg_vp"],
+            -item["games_played"],
+            (item["username"] or item["display_name"]).lower(),
+        ),
     )
-    for idx, entry in enumerate(board, start=1):
-        entry["rank"] = idx
-    return board
+    awards_sorted = sorted(
+        active_all_rows,
+        key=lambda item: (
+            -item["total_awards"],
+            -item["longest_road_titles"],
+            -item["largest_army_titles"],
+            -item["games_played"],
+            (item["username"] or item["display_name"]).lower(),
+        ),
+    )
+
+    wins_humans = _assign_ranks(wins_humans_sorted)[:limit]
+    wins_all = _assign_ranks(wins_all_sorted)[:limit]
+    points = _assign_ranks(points_sorted)[:limit]
+    awards = _assign_ranks(awards_sorted)[:limit]
+
+    return {
+        "season": resolved_season,
+        "active_season": get_active_season_id(now=now),
+        "seasons": seasons,
+        "leaderboard": wins_humans,
+        "wins_humans": wins_humans,
+        "wins_all": wins_all,
+        "points": points,
+        "awards": awards,
+    }
 
 
-def get_leaderboard(limit: int = 100) -> list[dict]:
-    return _build_leaderboard_rows()[:limit]
+def _build_leaderboard_rows(season_id: str | None = "all") -> list[dict]:
+    return get_leaderboard_bundle(season_id=season_id, limit=10000)["wins_humans"]
+
+
+def get_leaderboard(limit: int = 100, season_id: str | None = None) -> list[dict]:
+    return get_leaderboard_bundle(season_id=season_id, limit=limit)["wins_humans"]
 
 
 def get_user_rank(username: str) -> int | None:
     clean = _normalize_username(username)
     if not clean:
         return None
-    for row in _build_leaderboard_rows():
+    for row in _build_leaderboard_rows(season_id="all"):
         if row["username"] == clean:
             return int(row["rank"])
     return None
 
 
-def get_match_history(username: str | None = None, limit: int = 30) -> list[dict]:
+def get_match_history(
+    username: str | None = None,
+    limit: int = 30,
+    season_id: str | None = None,
+) -> list[dict]:
     query = db.session.query(StoredMatch)
+    if season_id and season_id.strip().lower() != "all":
+        _, starts_at, ends_at, _ = resolve_season_bounds(season_id)
+        if starts_at is not None:
+            query = query.filter(StoredMatch.finished_at >= starts_at)
+        if ends_at is not None:
+            query = query.filter(StoredMatch.finished_at <= ends_at)
     if username:
         clean_user = _normalize_username(username)
         game_ids = [
@@ -1858,6 +2169,8 @@ def get_match_history(username: str | None = None, limit: int = 30) -> list[dict
                 "display_name": p.display_name,
                 "victory_points": p.victory_points,
                 "is_winner": p.is_winner,
+                "has_longest_road": bool(getattr(p, "has_longest_road", False)),
+                "has_largest_army": bool(getattr(p, "has_largest_army", False)),
             }
         )
 

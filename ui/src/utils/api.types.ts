@@ -421,15 +421,43 @@ export type AccountStats = {
   win_rate: number;
 };
 
+export type SeasonInfo = {
+  id: string;
+  label_pt: string;
+  label_en: string;
+  start_ts: number | null;
+  end_ts: number | null;
+  is_active: boolean;
+  is_all_time: boolean;
+};
+
 export type LeaderboardEntry = {
   rank: number;
-  username: string;
+  id?: string;
+  username: string | null;
   display_name: string;
+  is_bot?: boolean;
   avatar_config?: Partial<AvatarConfig>;
   wins: number;
   losses: number;
   games_played: number;
   win_rate: number;
+  total_vp?: number;
+  avg_vp?: number;
+  longest_road_titles?: number;
+  largest_army_titles?: number;
+  total_awards?: number;
+};
+
+export type LeaderboardBundle = {
+  season: string;
+  active_season: string;
+  seasons: SeasonInfo[];
+  leaderboard: LeaderboardEntry[];
+  wins_humans: LeaderboardEntry[];
+  wins_all: LeaderboardEntry[];
+  points: LeaderboardEntry[];
+  awards: LeaderboardEntry[];
 };
 
 export type MatchParticipant = {
@@ -440,6 +468,8 @@ export type MatchParticipant = {
   display_name: string;
   victory_points: number;
   is_winner: boolean;
+  has_longest_road?: boolean;
+  has_largest_army?: boolean;
 };
 
 export type MatchRecord = {

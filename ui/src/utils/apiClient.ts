@@ -17,20 +17,23 @@ import type {
   GameMessage,
   GameMessageKind,
   GameState,
-  LeaderboardEntry,
+  LeaderboardBundle,
   LockedAvatarItem,
   MatchRecord,
   RoomState,
+  SeasonInfo,
 } from "./api.types";
 import { OPEN_SEAT_LABEL } from "../config/botCatalog";
 import {
+  getLocalActiveSeasonId,
   isRoomClosedLocally,
+  listLocalAvailableSeasons,
   localAbandonGame,
   localCloseRoom,
   localCreateGame,
   localCreateRoom,
   localGameHeartbeat,
-  localGetLeaderboard,
+  localGetLeaderboardBundle,
   localGetMatchHistory,
   localGetMctsAnalysis,
   localGetGameMessages,
@@ -413,31 +416,57 @@ export async function updateProfile(payload: {
   }
 }
 
-export async function getLeaderboard(): Promise<{
-  leaderboard: LeaderboardEntry[];
-  is_offline_fallback: boolean;
-}> {
+export async function getLeaderboard(
+  season?: string
+): Promise<LeaderboardBundle & { is_offline_fallback: boolean }> {
   try {
-    const response = await axios.get<{ leaderboard: LeaderboardEntry[] }>(
-      `${API_URL}/api/leaderboard`
+    const response = await axios.get<Partial<LeaderboardBundle>>(
+      `${API_URL}/api/leaderboard`,
+      season ? { params: { season } } : undefined
     );
-    if (response.data && Array.isArray(response.data.leaderboard)) {
-      return { leaderboard: response.data.leaderboard, is_offline_fallback: false };
+    const data = response.data;
+    if (data && (Array.isArray(data.wins_humans) || Array.isArray(data.leaderboard))) {
+      const winsHumans = Array.isArray(data.wins_humans)
+        ? data.wins_humans
+        : data.leaderboard || [];
+      const activeSeason = data.active_season || getLocalActiveSeasonId();
+      const resolvedSeason = data.season || season || activeSeason;
+      const seasons: SeasonInfo[] = Array.isArray(data.seasons) && data.seasons.length > 0
+        ? data.seasons
+        : listLocalAvailableSeasons();
+      return {
+        season: resolvedSeason,
+        active_season: activeSeason,
+        seasons,
+        leaderboard: Array.isArray(data.leaderboard) ? data.leaderboard : winsHumans,
+        wins_humans: winsHumans,
+        wins_all: Array.isArray(data.wins_all) ? data.wins_all : winsHumans,
+        points: Array.isArray(data.points) ? data.points : winsHumans,
+        awards: Array.isArray(data.awards) ? data.awards : winsHumans,
+        is_offline_fallback: false,
+      };
     }
   } catch {
     // Offline fallback
   }
-  return { leaderboard: localGetLeaderboard(), is_offline_fallback: true };
+  const bundle = localGetLeaderboardBundle(season);
+  return { ...bundle, is_offline_fallback: true };
 }
 
-export async function getMatchHistory(username?: string): Promise<{
+export async function getMatchHistory(
+  username?: string,
+  season?: string
+): Promise<{
   matches: MatchRecord[];
   is_offline_fallback: boolean;
 }> {
   try {
+    const params: Record<string, string> = {};
+    if (username) params.username = username;
+    if (season) params.season = season;
     const response = await axios.get<{ matches: MatchRecord[] }>(
       `${API_URL}/api/matches`,
-      { params: username ? { username } : {} }
+      { params }
     );
     if (response.data && Array.isArray(response.data.matches)) {
       return { matches: response.data.matches, is_offline_fallback: false };
@@ -445,7 +474,10 @@ export async function getMatchHistory(username?: string): Promise<{
   } catch {
     // Offline fallback
   }
-  return { matches: localGetMatchHistory(username), is_offline_fallback: true };
+  return {
+    matches: localGetMatchHistory(username, season),
+    is_offline_fallback: true,
+  };
 }
 
 export async function loginOrRegisterAccount(options: {

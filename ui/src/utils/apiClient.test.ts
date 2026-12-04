@@ -20,10 +20,13 @@ import {
   updateProfile,
 } from "./apiClient";
 import {
+  getLocalActiveSeasonId,
+  listLocalAvailableSeasons,
   localCloseRoom,
   localCreateGame,
   localCreateRoom,
   localGetLeaderboard,
+  localGetLeaderboardBundle,
   localGetMatchHistory,
   localGetRoom,
   localGetState,
@@ -46,10 +49,11 @@ describe("local match history and leaderboard calculations", () => {
     vi.restoreAllMocks();
   });
 
-  test("records AI wins in match history while ranking only registered human users", () => {
+  test("records AI wins in match history while ranking only registered human users in wins_humans and Multiplayer matches", () => {
+    const officialBot = OFFICIAL_BOT_NAMES[0];
     localRecordCompletedMatch({
       game_id: "g-human-win",
-      mode: "SOLO",
+      mode: "MULTIPLAYER",
       map_template: "BASE",
       vps_to_win: 10,
       num_turns: 42,
@@ -66,27 +70,31 @@ describe("local match history and leaderboard calculations", () => {
           display_name: "João",
           victory_points: 10,
           is_winner: true,
+          has_longest_road: true,
+          has_largest_army: false,
         },
         {
           color: "BLUE",
           seat_kind: "BOT",
           username: null,
           player_key: "CATANATRON",
-          display_name: "IA (CATANATRON)",
+          display_name: officialBot,
           victory_points: 6,
           is_winner: false,
+          has_longest_road: false,
+          has_largest_army: true,
         },
       ],
     });
 
     localRecordCompletedMatch({
       game_id: "g-bot-win",
-      mode: "SOLO",
+      mode: "MULTIPLAYER",
       map_template: "BASE",
       vps_to_win: 10,
       num_turns: 50,
       winning_color: "BLUE",
-      winner_name: "IA (CATANATRON)",
+      winner_name: officialBot,
       winner_username: null,
       winner_is_bot: true,
       participants: [
@@ -98,15 +106,19 @@ describe("local match history and leaderboard calculations", () => {
           display_name: "João",
           victory_points: 7,
           is_winner: false,
+          has_longest_road: false,
+          has_largest_army: false,
         },
         {
           color: "BLUE",
           seat_kind: "BOT",
           username: null,
           player_key: "CATANATRON",
-          display_name: "IA (CATANATRON)",
+          display_name: officialBot,
           victory_points: 10,
           is_winner: true,
+          has_longest_road: true,
+          has_largest_army: true,
         },
       ],
     });
@@ -133,6 +145,213 @@ describe("local match history and leaderboard calculations", () => {
       win_rate: 0.0,
       rank: 2,
     });
+  });
+
+  test("localGetLeaderboardBundle enforces Multiplayer-only, BRT seasons (test vs season_1), official bots, points, and awards", () => {
+    const botA = OFFICIAL_BOT_NAMES[0];
+    const tsTestEnd = Math.floor(Date.UTC(2027, 0, 1, 2, 59, 59) / 1000); // 2026-12-31 23:59:59-03:00
+    const tsSeason1Start = Math.floor(Date.UTC(2027, 0, 1, 3, 0, 0) / 1000); // 2027-01-01 00:00:00-03:00
+
+    expect(getLocalActiveSeasonId(tsTestEnd * 1000)).toBe("test");
+    expect(getLocalActiveSeasonId(tsSeason1Start * 1000)).toBe("season_1");
+    expect(listLocalAvailableSeasons(tsTestEnd * 1000).map((s) => s.id)).toEqual([
+      "test",
+      "season_1",
+      "all",
+    ]);
+
+    // SOLO match should appear in history but MUST NOT count in any ranking
+    localRecordCompletedMatch({
+      game_id: "g-solo-ignored",
+      mode: "SOLO",
+      map_template: "BASE",
+      vps_to_win: 10,
+      num_turns: 30,
+      winning_color: "RED",
+      winner_name: "Ana",
+      winner_username: "ana",
+      winner_is_bot: false,
+      finished_at: tsTestEnd - 100,
+      participants: [
+        {
+          color: "RED",
+          seat_kind: "USER",
+          username: "ana",
+          player_key: "HUMAN",
+          display_name: "Ana",
+          victory_points: 12,
+          is_winner: true,
+          has_longest_road: true,
+          has_largest_army: true,
+        },
+        {
+          color: "BLUE",
+          seat_kind: "BOT",
+          username: null,
+          player_key: "CATANATRON",
+          display_name: botA,
+          victory_points: 5,
+          is_winner: false,
+        },
+      ],
+    });
+
+    // Multiplayer match in Test Season (2026) — botA wins with 10 VP + Road + Army, João 9 VP
+    localRecordCompletedMatch({
+      game_id: "g-mp-test",
+      mode: "MULTIPLAYER",
+      room_code: "TEST01",
+      map_template: "BASE",
+      vps_to_win: 10,
+      num_turns: 45,
+      winning_color: "BLUE",
+      winner_name: botA,
+      winner_username: null,
+      winner_is_bot: true,
+      finished_at: tsTestEnd,
+      participants: [
+        {
+          color: "RED",
+          seat_kind: "USER",
+          username: "joao",
+          player_key: "HUMAN",
+          display_name: "João",
+          victory_points: 9,
+          is_winner: false,
+          has_longest_road: false,
+          has_largest_army: false,
+        },
+        {
+          color: "BLUE",
+          seat_kind: "BOT",
+          username: null,
+          player_key: "CATANATRON",
+          display_name: botA,
+          victory_points: 10,
+          is_winner: true,
+          has_longest_road: true,
+          has_largest_army: true,
+        },
+        {
+          color: "ORANGE",
+          seat_kind: "BOT",
+          username: null,
+          player_key: "CATANATRON",
+          display_name: "Carlos (Bot)",
+          victory_points: 8,
+          is_winner: false,
+        },
+      ],
+    });
+
+    // Multiplayer match in Season 1 (2027) — João wins with 11 VP + Road, botA 8 VP + Army
+    localRecordCompletedMatch({
+      game_id: "g-mp-s1",
+      mode: "MULTIPLAYER",
+      room_code: "S10001",
+      map_template: "BASE",
+      vps_to_win: 10,
+      num_turns: 48,
+      winning_color: "RED",
+      winner_name: "João",
+      winner_username: "joao",
+      winner_is_bot: false,
+      finished_at: tsSeason1Start,
+      participants: [
+        {
+          color: "RED",
+          seat_kind: "USER",
+          username: "joao",
+          player_key: "HUMAN",
+          display_name: "João",
+          victory_points: 11,
+          is_winner: true,
+          has_longest_road: true,
+          has_largest_army: false,
+        },
+        {
+          color: "BLUE",
+          seat_kind: "BOT",
+          username: null,
+          player_key: "CATANATRON",
+          display_name: botA,
+          victory_points: 8,
+          is_winner: false,
+          has_longest_road: false,
+          has_largest_army: true,
+        },
+      ],
+    });
+
+    const extras = [
+      { username: "joao", display_name: "João" },
+      { username: "ana", display_name: "Ana" },
+    ];
+
+    const testBundle = localGetLeaderboardBundle("test", extras, tsTestEnd * 1000);
+    expect(testBundle.season).toBe("test");
+    // Ana only played SOLO -> 0 games/wins/points in all rankings
+    expect(testBundle.wins_humans.find((r) => r.username === "ana")).toMatchObject({
+      wins: 0,
+      games_played: 0,
+      total_vp: 0,
+    });
+    // In Test Season, botA leads wins_all, points, and awards
+    expect(testBundle.wins_all[0]).toMatchObject({
+      display_name: botA,
+      is_bot: true,
+      wins: 1,
+    });
+    expect(testBundle.points[0]).toMatchObject({
+      display_name: botA,
+      total_vp: 10,
+      avg_vp: 10,
+    });
+    expect(testBundle.awards[0]).toMatchObject({
+      display_name: botA,
+      longest_road_titles: 1,
+      largest_army_titles: 1,
+      total_awards: 2,
+    });
+    // Takeover bot ("Carlos (Bot)") is excluded from rankings
+    expect(testBundle.wins_all.some((r) => r.display_name === "Carlos (Bot)")).toBe(false);
+
+    // Season 1 only counts g-mp-s1
+    const s1Bundle = localGetLeaderboardBundle("season_1", extras, tsSeason1Start * 1000);
+    expect(s1Bundle.wins_humans[0]).toMatchObject({
+      username: "joao",
+      wins: 1,
+      total_vp: 11,
+      longest_road_titles: 1,
+    });
+    expect(s1Bundle.points[0]).toMatchObject({
+      username: "joao",
+      total_vp: 11,
+    });
+
+    // All-time sums both MP matches (João 20 PV, botA 18 PV; botA 3 awards vs João 1 award)
+    const allBundle = localGetLeaderboardBundle("all", extras, tsSeason1Start * 1000);
+    expect(allBundle.points[0]).toMatchObject({
+      username: "joao",
+      total_vp: 20,
+      avg_vp: 10,
+      games_played: 2,
+    });
+    expect(allBundle.awards[0]).toMatchObject({
+      display_name: botA,
+      longest_road_titles: 1,
+      largest_army_titles: 2,
+      total_awards: 3,
+    });
+
+    // Season filter on match history includes SOLO in test season, excludes s1 match
+    expect(localGetMatchHistory(undefined, "test").map((m) => m.game_id)).toEqual([
+      "g-mp-test",
+      "g-solo-ignored",
+    ]);
+    expect(localGetMatchHistory(undefined, "season_1").map((m) => m.game_id)).toEqual([
+      "g-mp-s1",
+    ]);
   });
 
   test("registerAccount and loginAccount propagate backend errors instead of silently falling back on 401/409", async () => {

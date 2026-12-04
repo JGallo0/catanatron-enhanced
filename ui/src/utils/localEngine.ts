@@ -16,6 +16,7 @@ import type {
   GameMessageKind,
   GameNode,
   GameState,
+  LeaderboardBundle,
   LeaderboardEntry,
   LockedAvatarItem,
   MatchParticipant,
@@ -23,6 +24,7 @@ import type {
   PlacedTile,
   ResourceCard,
   RoomState,
+  SeasonInfo,
   SeatAvatarMeta,
   SeatTakeoverInfo,
   Tile,
@@ -47,6 +49,7 @@ import {
   isOpenSeatPlaceholderName,
   normalizeBotDifficulty,
   normalizeBotSpeed,
+  OFFICIAL_BOT_NAMES,
   OPEN_SEAT_LABEL,
   pickBotNameDeterministic,
   pickBotNames,
@@ -1915,6 +1918,8 @@ function applyActionToGame(game: StoredLocalGame, action: GameAction) {
     const participants: MatchParticipant[] = state.colors.map((c) => {
       const pIndexKey = pKey(state, c);
       const vps = state.player_state[`${pIndexKey}_ACTUAL_VICTORY_POINTS`] ?? 0;
+      const hasLongestRoad = Boolean(state.player_state[`${pIndexKey}_HAS_ROAD`]);
+      const hasLargestArmy = Boolean(state.player_state[`${pIndexKey}_HAS_ARMY`]);
       const m = meta[c];
       const isWinner = c === winnerColor;
       const isTakenOver = Boolean(m?.taken_over_by_bot);
@@ -1927,6 +1932,8 @@ function applyActionToGame(game: StoredLocalGame, action: GameAction) {
           display_name: m?.display_name ?? state.seat_names?.[c] ?? c,
           victory_points: vps,
           is_winner: isWinner,
+          has_longest_road: hasLongestRoad,
+          has_largest_army: hasLargestArmy,
         };
       }
       const resolvedKind =
@@ -1941,6 +1948,8 @@ function applyActionToGame(game: StoredLocalGame, action: GameAction) {
         display_name: m?.display_name ?? state.seat_names?.[c] ?? c,
         victory_points: vps,
         is_winner: isWinner,
+        has_longest_road: hasLongestRoad,
+        has_largest_army: hasLargestArmy,
       };
     });
     const winnerPart = participants.find((p) => p.color === winnerColor);
@@ -3256,6 +3265,26 @@ function loadLocalUsers(): Record<string, LocalUserRecord> {
   }
 }
 
+function localComputeUserStats(username: string): AccountStats {
+  const cleanUser = normalizeLocalUsername(username);
+  if (!cleanUser) {
+    return { wins: 0, losses: 0, games_played: 0, win_rate: 0 };
+  }
+  let wins = 0;
+  let games = 0;
+  for (const match of localGetMatchHistory()) {
+    for (const p of match.participants) {
+      if (p.seat_kind === "USER" && p.username === cleanUser) {
+        games += 1;
+        if (p.is_winner) wins += 1;
+      }
+    }
+  }
+  const losses = Math.max(0, games - wins);
+  const win_rate = games > 0 ? Math.round((wins / games) * 1000) / 10 : 0.0;
+  return { wins, losses, games_played: games, win_rate };
+}
+
 export function localGetUserRankAndStats(username: string): {
   leaderboard_rank: number | null;
   stats: AccountStats;
@@ -3269,20 +3298,10 @@ export function localGetUserRankAndStats(username: string): {
   }
   const lb = localGetLeaderboard();
   const row = lb.find((e) => e.username === cleanUser);
-  if (!row) {
-    return {
-      leaderboard_rank: null,
-      stats: { wins: 0, losses: 0, games_played: 0, win_rate: 0 },
-    };
-  }
+  const stats = localComputeUserStats(cleanUser);
   return {
-    leaderboard_rank: row.rank,
-    stats: {
-      wins: row.wins,
-      losses: row.losses,
-      games_played: row.games_played,
-      win_rate: row.win_rate,
-    },
+    leaderboard_rank: row ? row.rank : null,
+    stats,
   };
 }
 
@@ -3403,8 +3422,9 @@ export function localUpdateProfile(options: {
     delete mergedAvatar.portraitSnapshot;
   }
 
-  const statsEntry = localGetLeaderboard().find((e) => e.username === cleanUser);
-  const wins = statsEntry?.wins ?? 0;
+  const { leaderboard_rank: userRank, stats: userStats } =
+    localGetUserRankAndStats(cleanUser);
+  const wins = userStats.wins;
   const entitlements = Array.isArray(existing.entitlements)
     ? [...existing.entitlements]
     : [];
@@ -3457,7 +3477,7 @@ export function localUpdateProfile(options: {
           display_name: nextDisplay,
           avatar_config: mergedAvatar,
           entitlements,
-          leaderboard_rank: statsEntry?.rank ?? saved.leaderboard_rank ?? null,
+          leaderboard_rank: userRank ?? saved.leaderboard_rank ?? null,
         })
       );
     }
@@ -3471,15 +3491,8 @@ export function localUpdateProfile(options: {
     auth_token: `local_${cleanUser}_${safeBase64(cleanUser)}`,
     avatar_config: mergedAvatar,
     entitlements,
-    leaderboard_rank: statsEntry?.rank ?? null,
-    stats: statsEntry
-      ? {
-          wins: statsEntry.wins,
-          losses: statsEntry.losses,
-          games_played: statsEntry.games_played,
-          win_rate: statsEntry.win_rate,
-        }
-      : { wins: 0, losses: 0, games_played: 0, win_rate: 0 },
+    leaderboard_rank: userRank ?? null,
+    stats: userStats,
     is_new: false,
   };
 }
@@ -3504,31 +3517,152 @@ export function localRecordCompletedMatch(
   return entry;
 }
 
-export function localGetMatchHistory(username?: string): MatchRecord[] {
+const FIRST_ANNUAL_SEASON_YEAR = 2027;
+// 2026-12-31 23:59:59-03:00 (America/Sao_Paulo, UTC-3 -> 2027-01-01 02:59:59Z)
+const TEST_SEASON_END_TS = Math.floor(Date.UTC(2027, 0, 1, 2, 59, 59) / 1000);
+
+function brtYearStartTs(year: number): number {
+  return Math.floor(Date.UTC(year, 0, 1, 3, 0, 0) / 1000);
+}
+
+function brtYearEndTs(year: number): number {
+  return brtYearStartTs(year + 1) - 1;
+}
+
+function getBrtYear(nowMs: number = Date.now()): number {
+  return new Date(nowMs - 3 * 3600 * 1000).getUTCFullYear();
+}
+
+export function getLocalActiveSeasonId(nowMs: number = Date.now()): string {
+  const year = getBrtYear(nowMs);
+  if (year < FIRST_ANNUAL_SEASON_YEAR) return "test";
+  return `season_${year - FIRST_ANNUAL_SEASON_YEAR + 1}`;
+}
+
+export function listLocalAvailableSeasons(
+  nowMs: number = Date.now()
+): SeasonInfo[] {
+  const activeId = getLocalActiveSeasonId(nowMs);
+  const currentYear = getBrtYear(nowMs);
+  const maxYear = Math.max(FIRST_ANNUAL_SEASON_YEAR, currentYear);
+  const seasons: SeasonInfo[] = [
+    {
+      id: "test",
+      label_pt: "Temporada Teste (até 31/12/2026)",
+      label_en: "Test Season (until 2026-12-31)",
+      start_ts: null,
+      end_ts: TEST_SEASON_END_TS,
+      is_active: activeId === "test",
+      is_all_time: false,
+    },
+  ];
+  for (let year = FIRST_ANNUAL_SEASON_YEAR; year <= maxYear; year += 1) {
+    const num = year - FIRST_ANNUAL_SEASON_YEAR + 1;
+    const sid = `season_${num}`;
+    seasons.push({
+      id: sid,
+      label_pt: `Temporada ${num} (${year})`,
+      label_en: `Season ${num} (${year})`,
+      start_ts: brtYearStartTs(year),
+      end_ts: brtYearEndTs(year),
+      is_active: activeId === sid,
+      is_all_time: false,
+    });
+  }
+  seasons.push({
+    id: "all",
+    label_pt: "Geral (Todos os tempos)",
+    label_en: "All-Time",
+    start_ts: null,
+    end_ts: null,
+    is_active: false,
+    is_all_time: true,
+  });
+  return seasons;
+}
+
+function resolveLocalSeasonBounds(
+  seasonId?: string | null,
+  nowMs: number = Date.now()
+): { seasonId: string; startTs: number | null; endTs: number | null } {
+  const normalized = (seasonId || "").trim().toLowerCase();
+  const target = normalized || getLocalActiveSeasonId(nowMs);
+  if (target === "all") {
+    return { seasonId: "all", startTs: null, endTs: null };
+  }
+  if (target === "test") {
+    return { seasonId: "test", startTs: null, endTs: TEST_SEASON_END_TS };
+  }
+  const match = /^season_(\d+)$/.exec(target);
+  if (match) {
+    const num = Number(match[1]);
+    if (num >= 1) {
+      const year = FIRST_ANNUAL_SEASON_YEAR + num - 1;
+      return {
+        seasonId: `season_${num}`,
+        startTs: brtYearStartTs(year),
+        endTs: brtYearEndTs(year),
+      };
+    }
+  }
+  const active = getLocalActiveSeasonId(nowMs);
+  if (active === "test") {
+    return { seasonId: "test", startTs: null, endTs: TEST_SEASON_END_TS };
+  }
+  const activeNum = Number(active.split("_")[1] || "1");
+  const activeYear = FIRST_ANNUAL_SEASON_YEAR + activeNum - 1;
+  return {
+    seasonId: active,
+    startTs: brtYearStartTs(activeYear),
+    endTs: brtYearEndTs(activeYear),
+  };
+}
+
+export function localGetMatchHistory(
+  username?: string,
+  seasonId?: string
+): MatchRecord[] {
   try {
     const raw = localStorage.getItem(LOCAL_MATCHES_KEY);
     const list: MatchRecord[] = raw ? JSON.parse(raw) : [];
     const cleanFilter = username ? normalizeLocalUsername(username) : "";
-    const filtered = cleanFilter
+    let filtered = cleanFilter
       ? list.filter((m) =>
           m.participants.some(
             (p) => p.seat_kind === "USER" && p.username === cleanFilter
           )
         )
       : list;
+    if (seasonId && seasonId.trim().toLowerCase() !== "all") {
+      const { startTs, endTs } = resolveLocalSeasonBounds(seasonId);
+      filtered = filtered.filter((m) => {
+        if (startTs !== null && m.finished_at < startTs) return false;
+        if (endTs !== null && m.finished_at > endTs) return false;
+        return true;
+      });
+    }
     return filtered.sort((a, b) => b.finished_at - a.finished_at);
   } catch {
     return [];
   }
 }
 
-export function localGetLeaderboard(
+export function localGetLeaderboardBundle(
+  seasonId?: string | null,
   extraUsers?: Array<{
     username: string;
     display_name: string;
     avatar_config?: Partial<AvatarConfig>;
-  }>
-): LeaderboardEntry[] {
+  }>,
+  nowMs: number = Date.now()
+): LeaderboardBundle {
+  const activeSeason = getLocalActiveSeasonId(nowMs);
+  const seasons = listLocalAvailableSeasons(nowMs);
+  const { seasonId: resolvedSeason, startTs, endTs } = resolveLocalSeasonBounds(
+    seasonId,
+    nowMs
+  );
+
   const usersMap = getLocalUserDirectory();
   for (const u of extraUsers || []) {
     const existing = usersMap[u.username];
@@ -3541,48 +3675,171 @@ export function localGetLeaderboard(
     };
   }
 
-  const counts: Record<string, { wins: number; games: number }> = {};
+  type AggregateBucket = {
+    wins: number;
+    games: number;
+    totalVp: number;
+    longestRoad: number;
+    largestArmy: number;
+  };
+  const counts: Record<string, AggregateBucket> = {};
+  const ensureBucket = (key: string): AggregateBucket => {
+    if (!counts[key]) {
+      counts[key] = {
+        wins: 0,
+        games: 0,
+        totalVp: 0,
+        longestRoad: 0,
+        largestArmy: 0,
+      };
+    }
+    return counts[key];
+  };
+
   for (const match of localGetMatchHistory()) {
+    // Todos os rankings contabilizam apenas partidas Multiplayer
+    if (match.mode !== "MULTIPLAYER") continue;
+    if (startTs !== null && match.finished_at < startTs) continue;
+    if (endTs !== null && match.finished_at > endTs) continue;
+
     for (const p of match.participants) {
-      if (p.seat_kind !== "USER" || !p.username) continue;
-      if (!usersMap[p.username]) {
-        usersMap[p.username] = {
-          username: p.username,
-          display_name: p.display_name,
-          avatar_config: {},
-        };
+      let entityKey: string | null = null;
+      if (p.seat_kind === "USER" && p.username) {
+        if (!usersMap[p.username]) {
+          usersMap[p.username] = {
+            username: p.username,
+            display_name: p.display_name,
+            avatar_config: {},
+          };
+        }
+        entityKey = `user:${p.username}`;
+      } else if (p.seat_kind === "BOT" && isOfficialBotName(p.display_name)) {
+        entityKey = `bot:${p.display_name}`;
       }
-      const bucket = counts[p.username] || { wins: 0, games: 0 };
+      if (!entityKey) continue;
+      const bucket = ensureBucket(entityKey);
       bucket.games += 1;
       if (p.is_winner) bucket.wins += 1;
-      counts[p.username] = bucket;
+      bucket.totalVp += Math.max(0, Number(p.victory_points || 0));
+      if (p.has_longest_road) bucket.longestRoad += 1;
+      if (p.has_largest_army) bucket.largestArmy += 1;
     }
   }
 
-  const rows: LeaderboardEntry[] = Object.values(usersMap).map((u) => {
-    const { wins, games } = counts[u.username] || { wins: 0, games: 0 };
-    const losses = Math.max(0, games - wins);
-    const win_rate = games > 0 ? Math.round((wins / games) * 1000) / 10 : 0.0;
+  const buildRow = (
+    id: string,
+    username: string | null,
+    displayName: string,
+    isBot: boolean,
+    avatarConfig: Partial<AvatarConfig> | undefined
+  ): LeaderboardEntry => {
+    const b = counts[id] || {
+      wins: 0,
+      games: 0,
+      totalVp: 0,
+      longestRoad: 0,
+      largestArmy: 0,
+    };
+    const losses = Math.max(0, b.games - b.wins);
+    const win_rate =
+      b.games > 0 ? Math.round((b.wins / b.games) * 1000) / 10 : 0.0;
+    const avg_vp =
+      b.games > 0 ? Math.round((b.totalVp / b.games) * 100) / 100 : 0.0;
     return {
       rank: 0,
-      username: u.username,
-      display_name: u.display_name,
-      avatar_config: sanitizeAvatarConfig(u.avatar_config),
-      wins,
+      id,
+      username,
+      display_name: displayName,
+      is_bot: isBot,
+      avatar_config: sanitizeAvatarConfig(avatarConfig),
+      wins: b.wins,
       losses,
-      games_played: games,
+      games_played: b.games,
       win_rate,
+      total_vp: b.totalVp,
+      avg_vp,
+      longest_road_titles: b.longestRoad,
+      largest_army_titles: b.largestArmy,
+      total_awards: b.longestRoad + b.largestArmy,
     };
-  });
+  };
 
-  rows.sort(
+  const humanRows: LeaderboardEntry[] = Object.values(usersMap).map((u) =>
+    buildRow(`user:${u.username}`, u.username, u.display_name, false, u.avatar_config)
+  );
+  const botRows: LeaderboardEntry[] = OFFICIAL_BOT_NAMES.map((botName) =>
+    buildRow(`bot:${botName}`, null, botName, true, BOT_AVATAR_PROFILES[botName])
+  );
+  const allRows = [...humanRows, ...botRows];
+
+  const rankSorted = (
+    items: LeaderboardEntry[],
+    cmp: (a: LeaderboardEntry, b: LeaderboardEntry) => number
+  ): LeaderboardEntry[] =>
+    [...items].sort(cmp).map((row, idx) => ({ ...row, rank: idx + 1 }));
+
+  const nameCmp = (a: LeaderboardEntry, b: LeaderboardEntry) =>
+    (a.display_name || "").localeCompare(b.display_name || "", "pt-BR", {
+      sensitivity: "base",
+    });
+
+  const wins_humans = rankSorted(
+    humanRows,
     (a, b) =>
       b.wins - a.wins ||
       b.win_rate - a.win_rate ||
       b.games_played - a.games_played ||
-      a.username.localeCompare(b.username)
+      nameCmp(a, b)
   );
-  return rows.map((row, idx) => ({ ...row, rank: idx + 1 }));
+  const wins_all = rankSorted(
+    allRows,
+    (a, b) =>
+      b.wins - a.wins ||
+      b.win_rate - a.win_rate ||
+      b.games_played - a.games_played ||
+      (b.total_vp ?? 0) - (a.total_vp ?? 0) ||
+      nameCmp(a, b)
+  );
+  const points = rankSorted(
+    allRows,
+    (a, b) =>
+      (b.total_vp ?? 0) - (a.total_vp ?? 0) ||
+      (b.avg_vp ?? 0) - (a.avg_vp ?? 0) ||
+      b.wins - a.wins ||
+      b.games_played - a.games_played ||
+      nameCmp(a, b)
+  );
+  const awards = rankSorted(
+    allRows,
+    (a, b) =>
+      (b.total_awards ?? 0) - (a.total_awards ?? 0) ||
+      (b.longest_road_titles ?? 0) - (a.longest_road_titles ?? 0) ||
+      (b.largest_army_titles ?? 0) - (a.largest_army_titles ?? 0) ||
+      b.wins - a.wins ||
+      nameCmp(a, b)
+  );
+
+  return {
+    season: resolvedSeason,
+    active_season: activeSeason,
+    seasons,
+    leaderboard: wins_humans,
+    wins_humans,
+    wins_all,
+    points,
+    awards,
+  };
+}
+
+export function localGetLeaderboard(
+  extraUsers?: Array<{
+    username: string;
+    display_name: string;
+    avatar_config?: Partial<AvatarConfig>;
+  }>,
+  seasonId: string = "all"
+): LeaderboardEntry[] {
+  return localGetLeaderboardBundle(seasonId, extraUsers).wins_humans;
 }
 
 export function localLoginOrRegister(options: {
