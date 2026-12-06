@@ -10,6 +10,7 @@ import {
   abandonGame,
   getGameMessages,
   getState,
+  pauseGame,
   postAction,
   reclaimGame,
   sendGameHeartbeat,
@@ -67,6 +68,7 @@ vi.mock("../utils/apiClient", () => ({
     my_seat_taken_over: false,
   }),
   abandonGame: vi.fn(),
+  pauseGame: vi.fn(),
   reclaimGame: vi.fn(),
   getSavedAccount: vi.fn().mockReturnValue(null),
 }));
@@ -1347,4 +1349,70 @@ test("shows DiceRollOverlay in multiplayer polling even when ROLL is followed by
     await vi.advanceTimersByTimeAsync(3400);
   });
   expect(within(diceStageEl as HTMLElement).getByText(/Total 8/i)).toBeInTheDocument();
+});
+
+test("allows any seated human in a multiplayer room to save and pause the match and shows the paused overlay", async () => {
+  const activeState = makeGameState({
+    state_index: 15,
+    num_turns: 12,
+    room_code: "SAVE99",
+    colors: ["RED", "BLUE", "ORANGE"],
+    current_color: "RED",
+    bot_colors: ["ORANGE"],
+    seat_names: { RED: "Ana", BLUE: "Bruno", ORANGE: "Creitu" },
+    is_paused: false,
+  });
+  const pausedState = {
+    ...activeState,
+    is_paused: true,
+    paused_by: "Bruno",
+    paused_at: 1796515000,
+  };
+
+  let currentMockState = activeState;
+  vi.mocked(getState).mockImplementation(async () => currentMockState as any);
+  vi.mocked(pauseGame).mockImplementationOnce(async () => {
+    currentMockState = pausedState;
+    return {
+      ok: true,
+      room_code: "SAVE99",
+      game_id: "game-save-1",
+      state: pausedState,
+      room: {
+        room_code: "SAVE99",
+        status: "PAUSED",
+        game_id: "game-save-1",
+        is_host: false,
+        my_color: "BLUE",
+        config: {
+          map_template: "BASE",
+          vps_to_win: 10,
+          discard_limit: 7,
+          friendly_robber: false,
+        },
+        seats: [],
+      },
+    };
+  });
+
+  renderGameScreen({
+    initialEntry: "/games/game-save-1?seat=BLUE",
+  });
+
+  const saveBtn = await screen.findByTestId("game-save-pause-btn");
+  fireEvent.click(saveBtn);
+
+  const confirmBtn = await screen.findByTestId("confirm-save-pause-btn");
+  fireEvent.click(confirmBtn);
+
+  await waitFor(() => {
+    expect(pauseGame).toHaveBeenCalledWith("game-save-1", "BLUE");
+    expect(screen.getByTestId("game-paused-overlay")).toBeInTheDocument();
+  });
+  expect(screen.getByTestId("game-paused-overlay")).toHaveTextContent(
+    /Salva por Bruno no turno 12/i
+  );
+  expect(
+    await screen.findByRole("button", { name: /Ir para Sala de Retomada/i })
+  ).toBeInTheDocument();
 });

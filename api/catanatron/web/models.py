@@ -59,6 +59,7 @@ Base = declarative_base(metadata=metadata)
 SEAT_COLORS = ["RED", "BLUE", "ORANGE", "WHITE"]
 SESSION_TTL_SECONDS = 90 * 24 * 60 * 60
 TAKEOVER_TIMEOUT_SECONDS = 45
+RESUME_PRESENCE_TTL_SECONDS = 15
 TAKEOVER_BOT_SPEC = "CATANATRON"
 
 OFFICIAL_BOT_NAMES: tuple[str, ...] = (
@@ -774,12 +775,268 @@ def reclaim_seat_from_bot(
     return True
 
 
+def is_game_paused(game_id: str) -> bool:
+    """True when the game belongs to a room explicitly saved/paused."""
+    room = get_room_by_game_id(game_id)
+    return bool(room is not None and room.status == "PAUSED")
+
+
+def get_game_pause_info(game_id: str) -> dict | None:
+    room = get_room_by_game_id(game_id)
+    if room is None or room.status != "PAUSED":
+        return None
+    try:
+        cfg = json.loads(room.config_json or "{}")
+    except Exception:
+        cfg = {}
+    return {
+        "room_code": room.room_code,
+        "saved_at": cfg.get("saved_at"),
+        "saved_by_name": cfg.get("saved_by_name"),
+        "saved_by_color": cfg.get("saved_by_color"),
+        "saved_turn": cfg.get("saved_turn"),
+    }
+
+
+def _extract_game_summary_from_stored(
+    stored: StoredGame | None,
+) -> tuple[int, dict[str, int]]:
+    if stored is None:
+        return 0, {}
+    try:
+        doc = json.loads(stored.head_state or "{}")
+    except Exception:
+        return 0, {}
+    colors = doc.get("colors") or []
+    ps = doc.get("player_state") or {}
+    vps_by_color: dict[str, int] = {}
+    for idx, color in enumerate(colors):
+        key = f"P{idx}"
+        vp = ps.get(f"{key}_ACTUAL_VICTORY_POINTS")
+        if vp is None:
+            vp = ps.get(f"{key}_VICTORY_POINTS", 0)
+        try:
+            vps_by_color[str(color)] = int(vp or 0)
+        except Exception:
+            vps_by_color[str(color)] = 0
+    num_turns = int(doc.get("num_turns") or 0)
+    return num_turns, vps_by_color
+
+
+def _restore_all_human_seats(stored: StoredGame, ts: int) -> bool:
+    """Ensure every originally-human seat is restored to HUMAN with a fresh last_seen_at."""
+    seat_meta = load_game_seat_metadata(stored)
+    if not seat_meta:
+        return False
+    try:
+        doc = json.loads(stored.head_state or "{}")
+        colors = doc.get("colors", [])
+        specs = json.loads(stored.player_specs or "[]")
+    except Exception:
+        return False
+
+    changed = False
+    for col, meta in seat_meta.items():
+        orig_key = str(meta.get("original_player_key") or meta.get("player_key") or "")
+        if orig_key != "HUMAN":
+            continue
+        if col in colors:
+            idx = colors.index(col)
+            if idx < len(specs) and specs[idx] != "HUMAN":
+                specs[idx] = "HUMAN"
+                changed = True
+        if meta.get("taken_over_by_bot"):
+            meta["taken_over_by_bot"] = False
+            meta["takeover_reason"] = None
+            meta["player_key"] = "HUMAN"
+            meta["seat_kind"] = str(meta.get("original_seat_kind") or "GUEST")
+            meta["username"] = (
+                meta.get("original_username") if meta["seat_kind"] == "USER" else None
+            )
+            meta["display_name"] = str(
+                meta.get("original_display_name") or COLOR_LABELS_PT.get(col, col)
+            )
+            meta["avatar_config"] = dict(meta.get("original_avatar_config") or {})
+            changed = True
+        if meta.get("last_seen_at") != ts:
+            meta["last_seen_at"] = ts
+            changed = True
+
+    if changed:
+        stored.player_specs = json.dumps(specs)
+        stored.seat_metadata_json = json.dumps(seat_meta)
+    return changed
+
+
+def pause_game(
+    game_id: str,
+    saved_by_color: str | None = None,
+    saved_by_name: str | None = None,
+    now: int | None = None,
+) -> StoredRoom:
+    """Freeze a multiplayer room match in PAUSED state so players can resume later."""
+    stored = db.session.get(StoredGame, game_id)
+    if stored is None:
+        abort(404, description="Partida não encontrada")
+    if _stored_game_is_finished(stored):
+        abort(400, description="Esta partida já foi concluída.")
+    room = get_room_by_game_id(game_id)
+    if room is None:
+        abort(400, description="Apenas partidas criadas em sala podem ser salvas e pausadas.")
+
+    ts = int(now if now is not None else time.time())
+    _restore_all_human_seats(stored, ts)
+
+    num_turns, vps_by_color = _extract_game_summary_from_stored(stored)
+    cfg = json.loads(room.config_json or "{}")
+    cfg["saved_at"] = ts
+    cfg["saved_by_color"] = saved_by_color
+    cfg["saved_by_name"] = saved_by_name or COLOR_LABELS_PT.get(
+        str(saved_by_color or ""), "Jogador"
+    )
+    cfg["saved_turn"] = num_turns
+    cfg["saved_vps"] = vps_by_color
+
+    seats = json.loads(room.seats_json or "[]")
+    for seat in seats:
+        seat.pop("resume_last_seen_at", None)
+
+    room.status = "PAUSED"
+    room.config_json = json.dumps(cfg)
+    room.seats_json = json.dumps(seats)
+    db.session.commit()
+    return room
+
+
+def _match_seat_for_caller(
+    seats: list[dict],
+    caller_tokens: list[str] | tuple[str, ...] | set[str] | None = None,
+    auth_user: StoredUser | None = None,
+) -> dict | None:
+    tokens = _collect_candidate_tokens(caller_tokens=caller_tokens)
+    for seat in seats:
+        if seat.get("player_key") != "HUMAN":
+            continue
+        if seat.get("seat_token") and any(
+            _tokens_equal(seat.get("seat_token"), tok) for tok in tokens
+        ):
+            return seat
+    if auth_user is not None:
+        for seat in seats:
+            if (
+                seat.get("player_key") == "HUMAN"
+                and seat.get("seat_kind") == "USER"
+                and seat.get("username") == auth_user.username
+            ):
+                return seat
+    return None
+
+
+def touch_resume_presence(
+    room: StoredRoom,
+    caller_tokens: list[str] | tuple[str, ...] | set[str] | None = None,
+    auth_user: StoredUser | None = None,
+    now: int | None = None,
+) -> str | None:
+    """Record that a human seat is actively present in a PAUSED room's resume lobby."""
+    if room.status != "PAUSED":
+        return None
+    seats = json.loads(room.seats_json or "[]")
+    matched = _match_seat_for_caller(seats, caller_tokens=caller_tokens, auth_user=auth_user)
+    if matched is None:
+        return None
+    ts = int(now if now is not None else time.time())
+    if int(matched.get("resume_last_seen_at") or 0) != ts:
+        matched["resume_last_seen_at"] = ts
+        room.seats_json = json.dumps(seats)
+        db.session.commit()
+    return str(matched.get("color"))
+
+
+def clear_resume_presence(
+    room: StoredRoom,
+    caller_tokens: list[str] | tuple[str, ...] | set[str] | None = None,
+    auth_user: StoredUser | None = None,
+) -> str | None:
+    """Clear a human seat's resume presence immediately when leaving the resume lobby."""
+    if room.status != "PAUSED":
+        return None
+    seats = json.loads(room.seats_json or "[]")
+    matched = _match_seat_for_caller(seats, caller_tokens=caller_tokens, auth_user=auth_user)
+    if matched is None:
+        return None
+    if "resume_last_seen_at" in matched:
+        matched.pop("resume_last_seen_at", None)
+        room.seats_json = json.dumps(seats)
+        db.session.commit()
+    return str(matched.get("color"))
+
+
+def resume_room_game(
+    room: StoredRoom,
+    caller_tokens: list[str] | tuple[str, ...] | set[str] | None = None,
+    auth_user: StoredUser | None = None,
+    now: int | None = None,
+) -> tuple[StoredRoom, str]:
+    """Unpause a PAUSED room only if the host requests it AND all human seats are present."""
+    if room.status != "PAUSED" or not room.game_id:
+        abort(400, description="Esta sala não está com uma partida salva aguardando retomada.")
+
+    if not _is_room_host(room, caller_tokens=caller_tokens, auth_user=auth_user):
+        abort(403, description="Apenas quem criou a sala pode retomar a partida.")
+
+    ts = int(now if now is not None else time.time())
+    seats = json.loads(room.seats_json or "[]")
+    # Ensure the host's own seat counts as present right now
+    host_seat = _match_seat_for_caller(
+        seats, caller_tokens=caller_tokens, auth_user=auth_user
+    )
+    if host_seat is not None:
+        host_seat["resume_last_seen_at"] = ts
+
+    missing_humans: list[str] = []
+    for seat in seats:
+        if seat.get("player_key") != "HUMAN":
+            continue
+        last_seen = int(seat.get("resume_last_seen_at") or 0)
+        if last_seen <= 0 or (ts - last_seen) > RESUME_PRESENCE_TTL_SECONDS:
+            missing_humans.append(
+                str(seat.get("player_name") or COLOR_LABELS_PT.get(seat["color"], seat["color"]))
+            )
+
+    if missing_humans:
+        names_str = ", ".join(missing_humans)
+        abort(
+            409,
+            description=(
+                f"Aguardando todos os jogadores humanos entrarem na sala para continuar: {names_str}."
+            ),
+        )
+
+    stored = db.session.get(StoredGame, room.game_id)
+    if stored is None:
+        abort(404, description="Partida salva não encontrada.")
+    if _stored_game_is_finished(stored):
+        abort(400, description="Esta partida já foi concluída.")
+
+    _restore_all_human_seats(stored, ts)
+    for seat in seats:
+        seat.pop("resume_last_seen_at", None)
+
+    room.status = "IN_PROGRESS"
+    room.seats_json = json.dumps(seats)
+    db.session.commit()
+    return room, room.game_id
+
+
 def maybe_promote_disconnected_seats(
     game_id: str,
     now: int | None = None,
     timeout_seconds: int = TAKEOVER_TIMEOUT_SECONDS,
 ) -> list[str]:
     """Lazily promote timed-out multiplayer seats only when >= 1 live human remains online."""
+    if is_game_paused(game_id):
+        return []
     stored = db.session.get(StoredGame, game_id)
     if stored is None or _stored_game_is_finished(stored):
         return []
@@ -1061,21 +1318,40 @@ def serialize_room(
                 seat.get("avatar_config"), wins=0
             )
 
-        public_seats.append(
-            {
-                "color": seat["color"],
-                "player_key": seat["player_key"],
-                "player_name": resolved_name,
-                "is_bot": is_bot,
-                "claimed": bool(seat.get("seat_token")) or is_bot,
-                "is_me": is_me,
-                "seat_kind": seat_kind,
-                "username": uname,
-                "avatar_config": seat_avatar,
-            }
+        now_ts = int(time.time())
+        last_resume_seen = int(seat.get("resume_last_seen_at") or 0)
+        resume_present = (
+            True
+            if is_bot
+            else (
+                last_resume_seen > 0
+                and (now_ts - last_resume_seen) <= RESUME_PRESENCE_TTL_SECONDS
+            )
+        )
+        saved_vps_map = (
+            raw_config.get("saved_vps")
+            if isinstance(raw_config.get("saved_vps"), dict)
+            else {}
         )
 
-    return {
+        seat_payload = {
+            "color": seat["color"],
+            "player_key": seat["player_key"],
+            "player_name": resolved_name,
+            "is_bot": is_bot,
+            "claimed": bool(seat.get("seat_token")) or is_bot,
+            "is_me": is_me,
+            "seat_kind": seat_kind,
+            "username": uname,
+            "avatar_config": seat_avatar,
+        }
+        if room.status == "PAUSED":
+            seat_payload["resume_present"] = resume_present
+            if seat["color"] in saved_vps_map:
+                seat_payload["victory_points"] = int(saved_vps_map[seat["color"]] or 0)
+        public_seats.append(seat_payload)
+
+    room_payload = {
         "room_code": room.room_code,
         "status": room.status,
         "game_id": room.game_id,
@@ -1084,6 +1360,23 @@ def serialize_room(
         "config": config,
         "seats": public_seats,
     }
+    if room.status == "PAUSED":
+        human_seats = [s for s in public_seats if not s["is_bot"]]
+        room_payload["all_humans_present"] = all(
+            bool(s.get("resume_present")) for s in human_seats
+        )
+        room_payload["saved_info"] = {
+            "saved_at": raw_config.get("saved_at"),
+            "saved_by_name": raw_config.get("saved_by_name"),
+            "saved_by_color": raw_config.get("saved_by_color"),
+            "num_turns": int(raw_config.get("saved_turn") or 0),
+            "vps_by_color": (
+                dict(raw_config.get("saved_vps"))
+                if isinstance(raw_config.get("saved_vps"), dict)
+                else {}
+            ),
+        }
+    return room_payload
 
 
 def ensure_schema_columns(engine) -> None:

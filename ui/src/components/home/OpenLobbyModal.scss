@@ -188,6 +188,12 @@
     color: #93c5fd;
     border: 1px solid rgba(59, 130, 246, 0.4);
   }
+
+  &.paused {
+    background: rgba(14, 116, 144, 0.28);
+    color: #7dd3fc;
+    border: 1px solid rgba(56, 189, 248, 0.52);
+  }
 }
 
 .open-lobby-my-seat {

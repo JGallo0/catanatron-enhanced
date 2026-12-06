@@ -8,7 +8,9 @@ import {
   getRoom,
   getSavedAccount,
   joinRoom,
+  leaveResumeRoom,
   leaveRoom,
+  resumeRoomGame,
   saveGameRoomCode,
   startRoomGame,
   type PlayerAccount,
@@ -95,6 +97,16 @@ export default function RoomLobbyPage() {
   );
   const [avatarStudioOpen, setAvatarStudioOpen] = useState(false);
   const roomEpochRef = useRef(0);
+  const isPausedRef = useRef(false);
+  isPausedRef.current = room?.status === "PAUSED";
+
+  useEffect(() => {
+    return () => {
+      if (isPausedRef.current && roomCode) {
+        leaveResumeRoom(roomCode, getStoredToken(roomCode));
+      }
+    };
+  }, [roomCode]);
 
   useEffect(() => {
     fetchCurrentAccount()
@@ -206,6 +218,29 @@ export default function RoomLobbyPage() {
     }
   };
 
+  const handleResumeGame = async () => {
+    if (!room || !room.is_host) return;
+    try {
+      setStarting(true);
+      setError("");
+      const res = await resumeRoomGame(
+        room.room_code,
+        getStoredToken(room.room_code)
+      );
+      isPausedRef.current = false;
+      saveGameSeat(res.game_id, res.room.my_color);
+      saveGameRoomCode(res.game_id, res.room.room_code || room.room_code);
+      const query = res.room.my_color ? `?seat=${res.room.my_color}` : "";
+      navigate(`/games/${res.game_id}${query}`);
+    } catch (err: any) {
+      setStarting(false);
+      setError(
+        err?.response?.data?.description ||
+          t("Erro ao retomar a partida.", "Failed to resume match.")
+      );
+    }
+  };
+
   const handleCloseRoom = async () => {
     if (!room) return;
     try {
@@ -264,9 +299,27 @@ export default function RoomLobbyPage() {
   }
 
   const normalizedCode = roomCode.toUpperCase();
+  const isPausedRoom = room?.status === "PAUSED";
   const hasOpenHumanSlot = Boolean(
     room?.seats.some((seat) => seat.player_key === "HUMAN" && !seat.claimed)
   );
+  const humanSeats = room?.seats.filter((seat) => !seat.is_bot) ?? [];
+  const presentHumansCount = humanSeats.filter((seat) =>
+    Boolean(seat.resume_present)
+  ).length;
+  const allHumansPresent = Boolean(
+    isPausedRoom &&
+      (room?.all_humans_present ??
+        (humanSeats.length > 0 && presentHumansCount === humanSeats.length))
+  );
+  const missingHumanNames = humanSeats
+    .filter((seat) => !seat.resume_present)
+    .map((seat) =>
+      localizeGuestDisplayName(
+        localizeSeatLabel(seat.player_name, language),
+        language
+      )
+    );
 
   return (
     <div
@@ -286,7 +339,12 @@ export default function RoomLobbyPage() {
         <div className="room-lobby-topbar__brand">
           <span className="room-lobby-brand-title">RULE THE ISLE</span>
           <small className="room-lobby-brand-sub">
-            {t("Lobby Pré-Partida", "Pre-Match Lobby")}
+            {isPausedRoom
+              ? t(
+                  `💾 Sala de Retomada • Turno ${room?.saved_info?.num_turns ?? 0}`,
+                  `💾 Resume Room • Turn ${room?.saved_info?.num_turns ?? 0}`
+                )
+              : t("Lobby Pré-Partida", "Pre-Match Lobby")}
           </small>
         </div>
 
@@ -375,6 +433,40 @@ export default function RoomLobbyPage() {
 
       {room && (
         <>
+          {isPausedRoom && (
+            <div
+              className={`lobby-resume-banner ${
+                allHumansPresent ? "is-ready" : "is-waiting"
+              }`}
+              data-testid="lobby-resume-banner"
+              role="status"
+            >
+              <span className="lobby-resume-banner__title">
+                💾{" "}
+                {room.saved_info?.saved_by_name
+                  ? t(
+                      `Partida salva por ${room.saved_info.saved_by_name} (Turno ${room.saved_info.num_turns ?? 0})`,
+                      `Match saved by ${room.saved_info.saved_by_name} (Turn ${room.saved_info.num_turns ?? 0})`
+                    )
+                  : t(
+                      `Partida salva (Turno ${room.saved_info?.num_turns ?? 0})`,
+                      `Saved match (Turn ${room.saved_info?.num_turns ?? 0})`
+                    )}
+              </span>
+              <span className="lobby-resume-banner__presence">
+                {allHumansPresent
+                  ? t(
+                      `✅ Todos os jogadores humanos estão na sala (${presentHumansCount}/${humanSeats.length})!`,
+                      `✅ All human players are in the room (${presentHumansCount}/${humanSeats.length})!`
+                    )
+                  : t(
+                      `⏳ Humanos na sala: ${presentHumansCount}/${humanSeats.length} • Aguardando: ${missingHumanNames.join(", ")}`,
+                      `⏳ Humans in room: ${presentHumansCount}/${humanSeats.length} • Waiting for: ${missingHumanNames.join(", ")}`
+                    )}
+              </span>
+            </div>
+          )}
+
           <main className="lobby-stage-window">
             <div
               className="lobby-hero-lineup"
@@ -525,6 +617,47 @@ export default function RoomLobbyPage() {
                           {seatRoleText}
                         </span>
                       </div>
+                      {isPausedRoom && (
+                        <div className="lobby-lineup-pill__resume-row">
+                          <span
+                            className={`lobby-resume-presence-pill ${
+                              seat.resume_present ? "is-online" : "is-away"
+                            }`}
+                            data-testid={`lobby-resume-presence-${seat.color}`}
+                          >
+                            {seat.is_bot
+                              ? t("🤖 Pronto", "🤖 Ready")
+                              : seat.resume_present
+                                ? t("🟢 Na sala", "🟢 In room")
+                                : t("⏳ Aguardando", "⏳ Waiting")}
+                          </span>
+                          {typeof (seat.victory_points ?? room.saved_info?.vps_by_color?.[seat.color]) === "number" && (
+                            <span className="lobby-resume-vp-pill">
+                              🏆{" "}
+                              {seat.victory_points ??
+                                room.saved_info?.vps_by_color?.[seat.color]}{" "}
+                              {t("PV", "VP")}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {isPausedRoom &&
+                        !room.my_color &&
+                        !seat.is_bot &&
+                        (seat.seat_kind || "GUEST") === "GUEST" &&
+                        !seat.resume_present && (
+                          <Button
+                            size="small"
+                            variant="contained"
+                            className="lobby-seat-claim-btn"
+                            disabled={claimingColor === seat.color}
+                            onClick={() => handleClaimSeat(seat.color)}
+                          >
+                            {claimingColor === seat.color
+                              ? t("Entrando...", "Joining...")
+                              : t("🪑 Reassumir Assento", "🪑 Reclaim Seat")}
+                          </Button>
+                        )}
                       {seat.is_me && room.status === "WAITING" && (
                         <Button
                           size="small"
@@ -591,7 +724,38 @@ export default function RoomLobbyPage() {
                   : t("📋 Copiar Link", "📋 Copy Link")}
               </Button>
 
-              {room.is_host ? (
+              {isPausedRoom ? (
+                room.is_host ? (
+                  <Button
+                    variant="contained"
+                    className="start-room-btn start-room-btn--resume"
+                    data-testid="resume-room-btn"
+                    disabled={starting || !allHumansPresent}
+                    onClick={handleResumeGame}
+                  >
+                    {starting
+                      ? t("Retomando Partida...", "Resuming Match...")
+                      : allHumansPresent
+                        ? t("▶ Continuar Partida", "▶ Resume Match")
+                        : t(
+                            `⏳ Aguardando Humanos (${presentHumansCount}/${humanSeats.length})`,
+                            `⏳ Waiting for Humans (${presentHumansCount}/${humanSeats.length})`
+                          )}
+                  </Button>
+                ) : (
+                  <div className="lobby-waiting-host-note" role="status">
+                    {allHumansPresent
+                      ? t(
+                          "✅ Todos presentes! Aguardando quem criou a sala continuar a partida...",
+                          "✅ Everyone is here! Waiting for the host to resume the match..."
+                        )
+                      : t(
+                          `⏳ Aguardando todos os jogadores humanos entrarem na sala (${presentHumansCount}/${humanSeats.length})...`,
+                          `⏳ Waiting for all human players to join the room (${presentHumansCount}/${humanSeats.length})...`
+                        )}
+                  </div>
+                )
+              ) : room.is_host ? (
                 <Button
                   variant="contained"
                   className="start-room-btn"

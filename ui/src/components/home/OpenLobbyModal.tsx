@@ -14,7 +14,7 @@ import type { Color, RoomState } from "../../utils/api.types";
 import PlayerAvatar from "../PlayerAvatar";
 import "./OpenLobbyModal.scss";
 
-type LobbyFilter = "all" | "open" | "mine";
+type LobbyFilter = "all" | "open" | "saved" | "mine";
 
 export type OpenLobbyModalProps = {
   open: boolean;
@@ -67,6 +67,11 @@ export default function OpenLobbyModal({
     [rooms]
   );
 
+  const savedRooms = useMemo(
+    () => rooms.filter((r) => r.status === "PAUSED"),
+    [rooms]
+  );
+
   const myRooms = useMemo(
     () => rooms.filter((r) => Boolean(r.my_color) || r.is_host),
     [rooms]
@@ -74,9 +79,10 @@ export default function OpenLobbyModal({
 
   const filteredRooms = useMemo(() => {
     if (filter === "open") return openRooms;
+    if (filter === "saved") return savedRooms;
     if (filter === "mine") return myRooms;
     return rooms;
-  }, [filter, openRooms, myRooms, rooms]);
+  }, [filter, openRooms, savedRooms, myRooms, rooms]);
 
   const cleanCode = joinCodeInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
 
@@ -158,6 +164,14 @@ export default function OpenLobbyModal({
           </button>
           <button
             type="button"
+            aria-pressed={filter === "saved"}
+            className={`open-lobby-filter-pill ${filter === "saved" ? "active" : ""}`}
+            onClick={() => setFilter("saved")}
+          >
+            💾 {t("Salvas", "Saved")} ({savedRooms.length})
+          </button>
+          <button
+            type="button"
             aria-pressed={filter === "mine"}
             className={`open-lobby-filter-pill ${filter === "mine" ? "active" : ""}`}
             onClick={() => setFilter("mine")}
@@ -210,7 +224,11 @@ export default function OpenLobbyModal({
                       <strong>#{room.room_code}</strong>
                       <span
                         className={`open-lobby-status ${
-                          room.status === "WAITING" ? "waiting" : "playing"
+                          room.status === "WAITING"
+                            ? "waiting"
+                            : room.status === "PAUSED"
+                              ? "paused"
+                              : "playing"
                         }`}
                       >
                         {room.status === "WAITING"
@@ -218,7 +236,12 @@ export default function OpenLobbyModal({
                               `Aberta (${openHumans} vaga${openHumans === 1 ? "" : "s"})`,
                               `Open (${openHumans} seat${openHumans === 1 ? "" : "s"})`
                             )
-                          : t("Em Andamento", "In Progress")}
+                          : room.status === "PAUSED"
+                            ? t(
+                                `💾 Salva • Turno ${room.saved_info?.num_turns ?? 0}`,
+                                `💾 Saved • Turn ${room.saved_info?.num_turns ?? 0}`
+                              )
+                            : t("Em Andamento", "In Progress")}
                       </span>
                       {myColorLabel && (
                         <span className="open-lobby-my-seat">
@@ -289,6 +312,9 @@ export default function OpenLobbyModal({
                             )}
                             <span>
                               {isOpen ? openSeatLabel : displayName}
+                              {room.status === "PAUSED" &&
+                                typeof (seat.victory_points ?? room.saved_info?.vps_by_color?.[seat.color]) === "number" &&
+                                ` (${seat.victory_points ?? room.saved_info?.vps_by_color?.[seat.color]} ${t("PV", "VP")})`}
                             </span>
                           </div>
                         );
@@ -420,7 +446,9 @@ export default function OpenLobbyModal({
                           ? room.my_color
                             ? t("▶ Retomar", "▶ Resume")
                             : t("👁 Assistir", "👁 Spectate")
-                          : t("Entrar", "Join")}
+                          : room.status === "PAUSED"
+                            ? t("💾 Retomar Sala", "💾 Resume Room")
+                            : t("Entrar", "Join")}
                       </Button>
                     </div>
                   </div>

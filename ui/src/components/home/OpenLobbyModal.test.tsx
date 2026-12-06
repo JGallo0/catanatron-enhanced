@@ -352,4 +352,41 @@ describe("OpenLobbyModal", () => {
     await user.click(screen.getByRole("button", { name: /Sair da sala JOIN88/i }));
     expect(onLeaveRoom).toHaveBeenCalledWith("JOIN88");
   }, 15000);
+
+  test("filters PAUSED saved rooms and opens the Resume Room via onJoinRoom", async () => {
+    const user = userEvent.setup();
+    const onJoinRoom = vi.fn();
+    const savedRoom: RoomState = {
+      ...sampleRooms[1],
+      room_code: "SAVED1",
+      status: "PAUSED",
+      game_id: "g-saved-1",
+      saved_info: {
+        saved_at: 1796515000,
+        saved_by_name: "Ana",
+        num_turns: 19,
+        vps_by_color: { RED: 7, BLUE: 6 },
+      },
+    };
+
+    render(
+      <OpenLobbyModal
+        open={true}
+        onClose={vi.fn()}
+        rooms={[sampleRooms[0], savedRoom]}
+        onJoinRoom={onJoinRoom}
+        onOpenMatch={vi.fn()}
+        onCreateRoomClick={vi.fn()}
+        onRefresh={vi.fn()}
+      />
+    );
+
+    await user.click(screen.getByRole("button", { name: /Salvas \(1\)/i }));
+    expect(screen.getByText("#SAVED1")).toBeInTheDocument();
+    expect(screen.getByText(/Salva • Turno 19/i)).toBeInTheDocument();
+    expect(screen.queryByText("#AB12CD")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Retomar Sala/i }));
+    expect(onJoinRoom).toHaveBeenCalledWith("SAVED1");
+  }, 15000);
 });

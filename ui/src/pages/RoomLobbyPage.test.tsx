@@ -11,7 +11,9 @@ import {
   getRoom,
   getSavedAccount,
   joinRoom,
+  leaveResumeRoom,
   leaveRoom,
+  resumeRoomGame,
   startRoomGame,
 } from "../utils/apiClient";
 import type { RoomState } from "../utils/api.types";
@@ -25,7 +27,9 @@ vi.mock("../utils/apiClient", async (importOriginal) => {
     getRoom: vi.fn(),
     getSavedAccount: vi.fn(),
     joinRoom: vi.fn(),
+    leaveResumeRoom: vi.fn(),
     leaveRoom: vi.fn(),
+    resumeRoomGame: vi.fn(),
     startRoomGame: vi.fn(),
   };
 });
@@ -326,5 +330,79 @@ describe("RoomLobbyPage", () => {
     expect(
       await screen.findByText(/Estúdio 3D — Personalizar Avatar & Perfil/i)
     ).toBeInTheDocument();
+  }, 15000);
+
+  test("PAUSED resume room disables Continuar Partida until all humans are present, then resumes match", async () => {
+    const user = userEvent.setup();
+    const pausedWaiting: RoomState = {
+      ...hostRoom,
+      status: "PAUSED",
+      game_id: "game-saved-1",
+      all_humans_present: false,
+      saved_info: {
+        saved_at: 1796515000,
+        saved_by_name: "Bruno",
+        saved_by_color: "BLUE",
+        num_turns: 24,
+        vps_by_color: { RED: 6, BLUE: 5, ORANGE: 4 },
+      },
+      seats: [
+        {
+          ...hostRoom.seats[0],
+          resume_present: true,
+          victory_points: 6,
+        },
+        {
+          ...hostRoom.seats[1],
+          claimed: true,
+          player_name: "Bruno",
+          resume_present: false,
+          victory_points: 5,
+        },
+        {
+          ...hostRoom.seats[2],
+          resume_present: true,
+          victory_points: 4,
+        },
+      ],
+    };
+
+    localStorage.setItem("catan_room_token_RM9988", "tok_host_99");
+    vi.mocked(getRoom).mockResolvedValueOnce(pausedWaiting);
+
+    const { unmount } = renderLobby("RM9988");
+
+    expect(await screen.findByTestId("lobby-resume-banner")).toHaveTextContent(
+      /Partida salva por Bruno \(Turno 24\)/i
+    );
+    expect(screen.getByTestId("lobby-resume-presence-RED")).toHaveTextContent(/Na sala/i);
+    expect(screen.getByTestId("lobby-resume-presence-BLUE")).toHaveTextContent(/Aguardando/i);
+    expect(screen.getByTestId("resume-room-btn")).toBeDisabled();
+
+    unmount();
+    expect(leaveResumeRoom).toHaveBeenCalledWith("RM9988", "tok_host_99");
+
+    // Now all humans are present
+    const pausedReady: RoomState = {
+      ...pausedWaiting,
+      all_humans_present: true,
+      seats: pausedWaiting.seats.map((s) => ({ ...s, resume_present: true })),
+    };
+    vi.mocked(getRoom).mockResolvedValue(pausedReady);
+    vi.mocked(resumeRoomGame).mockResolvedValueOnce({
+      game_id: "game-saved-1",
+      room: { ...pausedReady, status: "IN_PROGRESS" },
+    });
+
+    renderLobby("RM9988");
+
+    const resumeBtn = await screen.findByTestId("resume-room-btn");
+    expect(resumeBtn).toBeEnabled();
+    await user.click(resumeBtn);
+
+    await waitFor(() => {
+      expect(resumeRoomGame).toHaveBeenCalledWith("RM9988", "tok_host_99");
+      expect(screen.getByText("Mesa da Partida")).toBeInTheDocument();
+    });
   }, 15000);
 });
