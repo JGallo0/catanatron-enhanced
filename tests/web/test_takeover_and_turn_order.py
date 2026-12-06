@@ -6,9 +6,12 @@ from catanatron.models.player import Color
 from catanatron.web import create_app
 from catanatron.web.models import (
     StoredGame,
+    StoredMatch,
     StoredMatchParticipant,
     db,
+    ensure_schema_columns,
     get_game_state,
+    get_leaderboard_bundle,
     get_user_stats,
     maybe_promote_disconnected_seats,
     promote_seat_to_bot,
@@ -123,7 +126,7 @@ def test_multiplayer_timeout_promotes_absent_peer_but_never_last_live_human(clie
         assert meta_after["BLUE"]["display_name"] == "Beto"
 
 
-def test_abandoned_taken_over_user_gets_no_ranking_credit_unless_reclaimed(client):
+def test_abandoned_taken_over_user_still_counts_in_ranking(client):
     u1 = client.post(
         "/api/auth/register",
         json={"username": "carlos", "password": "pw1234", "display_name": "Carlos"},
@@ -159,9 +162,9 @@ def test_abandoned_taken_over_user_gets_no_ranking_credit_unless_reclaimed(clien
 
         match = record_completed_match(game)
         assert match is not None
-        assert match.winner_is_bot is True
-        assert match.winner_username is None
-        assert match.winner_name == "Diana (Bot)"
+        assert match.winner_is_bot is False
+        assert match.winner_username == "diana"
+        assert match.winner_name == "Diana"
         assert match.mode == "MULTIPLAYER"
 
         diana_part = (
@@ -169,11 +172,112 @@ def test_abandoned_taken_over_user_gets_no_ranking_credit_unless_reclaimed(clien
             .filter_by(game_id=game_id, color="BLUE")
             .one()
         )
-        assert diana_part.seat_kind == "BOT"
-        assert diana_part.username is None
-        assert diana_part.display_name == "Diana (Bot)"
-        assert get_user_stats("diana")["wins"] == 0
+        assert diana_part.seat_kind == "USER"
+        assert diana_part.username == "diana"
+        assert diana_part.display_name == "Diana"
+        assert get_user_stats("diana")["games_played"] == 1
+        assert get_user_stats("diana")["wins"] == 1
         assert get_user_stats("carlos")["games_played"] == 1
+
+        bundle = get_leaderboard_bundle(season_id="all")
+        diana_row = next(r for r in bundle["points"] if r["username"] == "diana")
+        assert diana_row["games_played"] == 1
+        assert diana_row["wins"] == 1
+        assert diana_row["total_vp"] == 10
+
+
+def test_ensure_schema_columns_backfills_historical_taken_over_match_participants(client):
+    u1 = client.post(
+        "/api/auth/register",
+        json={"username": "angelim", "password": "pw1234", "display_name": "Angelim"},
+    ).get_json()
+    u2 = client.post(
+        "/api/auth/register",
+        json={"username": "pomba", "password": "pw1234", "display_name": "pomba"},
+    ).get_json()
+
+    room = client.post(
+        "/api/rooms",
+        json={"host_name": "Angelim", "players": ["HUMAN", "HUMAN", "CATANATRON"]},
+        headers={"Authorization": f"Bearer {u1['auth_token']}"},
+    ).get_json()
+    code = room["room_code"]
+    client.post(
+        f"/api/rooms/{code}/join",
+        json={"player_name": "pomba"},
+        headers={"Authorization": f"Bearer {u2['auth_token']}"},
+    )
+    game_id = client.post(
+        f"/api/rooms/{code}/start",
+        json={"token": room["seat_token"]},
+    ).get_json()["game_id"]
+
+    with client.application.app_context():
+        assert promote_seat_to_bot(game_id, "BLUE", reason="ABANDONED") is True
+        game = get_game_state(game_id)
+        red_idx = game.state.color_to_index[Color.RED]
+        blue_idx = game.state.color_to_index[Color.BLUE]
+        game.state.player_state[f"P{red_idx}_ACTUAL_VICTORY_POINTS"] = 10
+        game.state.player_state[f"P{blue_idx}_ACTUAL_VICTORY_POINTS"] = 6
+        record_completed_match(game)
+
+        # Simulate legacy DB state before this fix where taken-over human was stored as BOT with username=None
+        pomba_part = (
+            db.session.query(StoredMatchParticipant)
+            .filter_by(game_id=game_id, color="BLUE")
+            .one()
+        )
+        pomba_part.seat_kind = "BOT"
+        pomba_part.username = None
+        pomba_part.player_key = "CATANATRON"
+        pomba_part.display_name = "pomba (Bot)"
+        db.session.commit()
+
+        assert get_user_stats("pomba")["games_played"] == 0
+
+        # Running ensure_schema_columns should recover pomba's participant row without touching regular AI bot
+        ensure_schema_columns(db.engine)
+        db.session.expire_all()
+
+        repaired = (
+            db.session.query(StoredMatchParticipant)
+            .filter_by(game_id=game_id, color="BLUE")
+            .one()
+        )
+        assert repaired.seat_kind == "USER"
+        assert repaired.username == "pomba"
+        assert repaired.display_name == "pomba"
+        assert repaired.victory_points == 6
+
+        bot_part = (
+            db.session.query(StoredMatchParticipant)
+            .filter_by(game_id=game_id, color="ORANGE")
+            .one()
+        )
+        assert bot_part.seat_kind == "BOT"
+        assert bot_part.username is None
+
+        assert get_user_stats("pomba")["games_played"] == 1
+        assert get_user_stats("angelim")["games_played"] == 1
+        assert get_user_stats("angelim")["wins"] == 1
+
+        # Also verify winner backfill when the taken-over seat won
+        match_row = db.session.get(StoredMatch, game_id)
+        repaired.is_winner = True
+        repaired.seat_kind = "BOT"
+        repaired.username = None
+        repaired.display_name = "pomba (Bot)"
+        match_row.winner_username = None
+        match_row.winner_name = "pomba (Bot)"
+        match_row.winner_is_bot = True
+        db.session.commit()
+
+        ensure_schema_columns(db.engine)
+        db.session.expire_all()
+        match_after = db.session.get(StoredMatch, game_id)
+        assert match_after.winner_is_bot is False
+        assert match_after.winner_username == "pomba"
+        assert match_after.winner_name == "pomba"
 
 
 def test_heartbeat_abandon_and_reclaim_http_endpoints(client, monkeypatch):

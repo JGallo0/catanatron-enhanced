@@ -142,7 +142,7 @@ describe("Bloco 5 turn order shuffle, takeover names and offline presence", () =
     expect(reclaimed.seat_takeover?.BLUE?.taken_over).toBe(false);
   });
 
-  test("local match completion records taken-over seat as BOT with no user ranking credit", () => {
+  test("local match completion still credits taken-over human seat in match history and ranking", () => {
     const carlos = localRegisterUser({
       username: "carlos",
       password: "pw",
@@ -192,15 +192,15 @@ describe("Bloco 5 turn order shuffle, takeover names and offline presence", () =
     const matches = localGetMatchHistory();
     expect(matches).toHaveLength(1);
     expect(matches[0].mode).toBe("MULTIPLAYER");
-    expect(matches[0].winner_is_bot).toBe(true);
-    expect(matches[0].winner_username).toBeNull();
-    expect(matches[0].winner_name).toBe("Diana (Bot)");
+    expect(matches[0].winner_is_bot).toBe(false);
+    expect(matches[0].winner_username).toBe("diana");
+    expect(matches[0].winner_name).toBe("Diana");
     const dianaPart = matches[0].participants.find((p) => p.color === "BLUE");
     expect(dianaPart).toMatchObject({
-      seat_kind: "BOT",
-      username: null,
-      player_key: "CATANATRON",
-      display_name: "Diana (Bot)",
+      seat_kind: "USER",
+      username: "diana",
+      player_key: "HUMAN",
+      display_name: "Diana",
       is_winner: true,
     });
   });
