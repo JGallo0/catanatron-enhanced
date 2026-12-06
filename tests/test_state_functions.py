@@ -60,3 +60,38 @@ def test_defeating_your_own_largest_army_doesnt_give_more_vps():
     play_dev_card(state, Color.RED, KNIGHT)
     assert get_largest_army(state) == (Color.RED, 4)
     assert get_actual_victory_points(state, Color.RED) == 7
+
+
+def test_maintain_longest_road_revokes_vp_when_holder_loses_title_to_none():
+    from catanatron.state_functions import (
+        get_longest_road_color,
+        get_visible_victory_points,
+        maintain_longest_road,
+    )
+
+    players = [SimplePlayer(Color.RED), SimplePlayer(Color.BLUE)]
+    state = State(players)
+
+    # RED gains Longest Road (+2 VP)
+    maintain_longest_road(
+        state,
+        previous_road_color=None,
+        road_color=Color.RED,
+        road_lengths={Color.RED: 5, Color.BLUE: 2},
+    )
+    assert get_longest_road_color(state) == Color.RED
+    assert get_visible_victory_points(state, Color.RED) == 2
+    assert get_actual_victory_points(state, Color.RED) == 2
+
+    # RED is plowed down to 3 and nobody has >= 5 -> road_color becomes None
+    maintain_longest_road(
+        state,
+        previous_road_color=Color.RED,
+        road_color=None,
+        road_lengths={Color.RED: 3, Color.BLUE: 2},
+    )
+    assert get_longest_road_color(state) is None
+    assert get_visible_victory_points(state, Color.RED) == 0
+    assert get_actual_victory_points(state, Color.RED) == 0
+    assert get_visible_victory_points(state, Color.BLUE) == 0
+    assert get_actual_victory_points(state, Color.BLUE) == 0

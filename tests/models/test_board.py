@@ -356,4 +356,178 @@ def test_many_buildings():
     assert len(board.find_connected_components(Color.ORANGE)) == 3
 
 
+def test_plow_does_not_award_longest_road_under_five():
+    """Regression: cutting an opponent road when max road length is < 5 must never grant Longest Road."""
+    board = Board()
+    # ORANGE builds 4 roads (longest on board, but below the 5-road threshold)
+    board.build_settlement(Color.ORANGE, 45, initial_build_phase=True)
+    board.build_road(Color.ORANGE, (45, 46))
+    board.build_road(Color.ORANGE, (46, 48))
+    board.build_road(Color.ORANGE, (48, 49))
+    board.build_road(Color.ORANGE, (49, 50))
+    assert board.road_lengths[Color.ORANGE] == 4
+    assert board.road_color is None
+    assert board.road_length == 0
+
+    # WHITE builds 2 connected roads passing through node 27
+    board.build_settlement(Color.WHITE, 25, initial_build_phase=True)
+    board.build_road(Color.WHITE, (25, 26))
+    board.build_road(Color.WHITE, (26, 27))
+    board.build_road(Color.WHITE, (27, 28))
+
+    # RED reaches node 27 and cuts WHITE's road with a settlement
+    board.build_settlement(Color.RED, 9, initial_build_phase=True)
+    board.build_road(Color.RED, (9, 8))
+    board.build_road(Color.RED, (8, 27))
+    prev_color, new_color, _ = board.build_settlement(Color.RED, 27)
+
+    assert prev_color is None
+    assert new_color is None
+    assert board.road_color is None
+    assert board.road_length == 0
+
+
+def test_plow_revokes_longest_road_when_nobody_has_five():
+    board = Board()
+    # ORANGE builds 5 roads and earns Longest Road
+    board.build_settlement(Color.ORANGE, 24, initial_build_phase=True)
+    board.build_road(Color.ORANGE, (24, 25))
+    board.build_road(Color.ORANGE, (25, 26))
+    board.build_road(Color.ORANGE, (26, 27))
+    board.build_road(Color.ORANGE, (27, 28))
+    board.build_road(Color.ORANGE, (28, 29))
+    assert board.road_color == Color.ORANGE
+    assert board.road_length == 5
+
+    # BLUE has 4 roads (not enough)
+    board.build_settlement(Color.BLUE, 45, initial_build_phase=True)
+    board.build_road(Color.BLUE, (45, 46))
+    board.build_road(Color.BLUE, (46, 48))
+    board.build_road(Color.BLUE, (48, 49))
+    board.build_road(Color.BLUE, (49, 50))
+
+    # RED cuts ORANGE at node 27 -> ORANGE drops to length 3
+    board.build_settlement(Color.RED, 9, initial_build_phase=True)
+    board.build_road(Color.RED, (9, 8))
+    board.build_road(Color.RED, (8, 27))
+    prev_color, new_color, road_lengths = board.build_settlement(Color.RED, 27)
+
+    assert prev_color == Color.ORANGE
+    assert new_color is None
+    assert road_lengths[Color.ORANGE] == 3
+    assert board.road_color is None
+    assert board.road_length == 0
+
+    # BLUE builds a 5th road and claims Longest Road cleanly
+    prev_color, new_color, _ = board.build_road(Color.BLUE, (50, 51))
+    assert prev_color is None
+    assert new_color == Color.BLUE
+    assert board.road_color == Color.BLUE
+    assert board.road_length == 5
+
+
+def test_plow_transfers_longest_road_to_unique_leader():
+    board = Board()
+    # ORANGE builds 6 roads (holder)
+    board.build_settlement(Color.ORANGE, 24, initial_build_phase=True)
+    for edge in [(24, 25), (25, 26), (26, 27), (27, 28), (28, 29), (29, 30)]:
+        board.build_road(Color.ORANGE, edge)
+    assert board.road_color == Color.ORANGE
+    assert board.road_length == 6
+
+    # BLUE builds 5 roads
+    board.build_settlement(Color.BLUE, 33, initial_build_phase=True)
+    for edge in [(33, 34), (34, 35), (35, 36), (36, 37), (37, 38)]:
+        board.build_road(Color.BLUE, edge)
+    assert board.road_color == Color.ORANGE
+
+    # WHITE cuts ORANGE at node 27 -> ORANGE drops to 3, BLUE is unique leader at 5
+    board.build_settlement(Color.WHITE, 9, initial_build_phase=True)
+    board.build_road(Color.WHITE, (9, 8))
+    board.build_road(Color.WHITE, (8, 27))
+    prev_color, new_color, _ = board.build_settlement(Color.WHITE, 27)
+
+    assert prev_color == Color.ORANGE
+    assert new_color == Color.BLUE
+    assert board.road_color == Color.BLUE
+    assert board.road_length == 5
+
+
+def test_plow_keeps_holder_when_tied_for_longest():
+    board = Board()
+    # ORANGE builds 6 roads (holder)
+    board.build_settlement(Color.ORANGE, 24, initial_build_phase=True)
+    for edge in [(24, 25), (25, 26), (26, 27), (27, 28), (28, 29), (29, 30)]:
+        board.build_road(Color.ORANGE, edge)
+    assert board.road_color == Color.ORANGE
+
+    # BLUE builds 5 roads
+    board.build_settlement(Color.BLUE, 33, initial_build_phase=True)
+    for edge in [(33, 34), (34, 35), (35, 36), (36, 37), (37, 38)]:
+        board.build_road(Color.BLUE, edge)
+
+    # WHITE cuts ORANGE at node 29 -> ORANGE drops from 6 to 5 (tied with BLUE at 5)
+    board.build_settlement(Color.WHITE, 11, initial_build_phase=True)
+    board.build_road(Color.WHITE, (11, 10))
+    board.build_road(Color.WHITE, (10, 29))
+    prev_color, new_color, _ = board.build_settlement(Color.WHITE, 29)
+
+    assert prev_color == Color.ORANGE
+    assert new_color == Color.ORANGE
+    assert board.road_color == Color.ORANGE
+    assert board.road_length == 5
+
+
+def test_plow_sets_aside_longest_road_on_non_holder_tie():
+    board = Board()
+    # ORANGE builds 6 roads (holder)
+    board.build_settlement(Color.ORANGE, 24, initial_build_phase=True)
+    for edge in [(24, 25), (25, 26), (26, 27), (27, 28), (28, 29), (29, 30)]:
+        board.build_road(Color.ORANGE, edge)
+    assert board.road_color == Color.ORANGE
+
+    # BLUE builds 5 roads, RED builds 5 roads
+    board.build_settlement(Color.BLUE, 33, initial_build_phase=True)
+    for edge in [(33, 34), (34, 35), (35, 36), (36, 37), (37, 38)]:
+        board.build_road(Color.BLUE, edge)
+    board.build_settlement(Color.RED, 45, initial_build_phase=True)
+    for edge in [(45, 46), (46, 48), (48, 49), (49, 50), (50, 51)]:
+        board.build_road(Color.RED, edge)
+
+    # WHITE cuts ORANGE at node 27 -> ORANGE drops to 3, BLUE and RED tie at 5
+    board.build_settlement(Color.WHITE, 9, initial_build_phase=True)
+    board.build_road(Color.WHITE, (9, 8))
+    board.build_road(Color.WHITE, (8, 27))
+    prev_color, new_color, _ = board.build_settlement(Color.WHITE, 27)
+
+    assert prev_color == Color.ORANGE
+    assert new_color is None
+    assert board.road_color is None
+    assert board.road_length == 5
+
+    # BLUE builds a 6th road and breaks the tie to claim Longest Road
+    prev_color, new_color, _ = board.build_road(Color.BLUE, (38, 39))
+    assert prev_color is None
+    assert new_color == Color.BLUE
+    assert board.road_color == Color.BLUE
+    assert board.road_length == 6
+
+
+def test_plow_on_cycle_does_not_duplicate_connected_component():
+    board = Board()
+    board.build_settlement(Color.RED, 0, initial_build_phase=True)
+    for edge in [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0)]:
+        board.build_road(Color.RED, edge)
+    assert len(board.find_connected_components(Color.RED)) == 1
+
+    board.build_settlement(Color.BLUE, 13, initial_build_phase=True)
+    board.build_road(Color.BLUE, (13, 12))
+    board.build_road(Color.BLUE, (12, 3))
+    board.build_settlement(Color.BLUE, 3)
+
+    assert len(board.find_connected_components(Color.RED)) == 1
+    assert board.road_lengths[Color.RED] >= 5
+    assert board.road_color == Color.RED
+
+
 # TODO: Test super long road, cut at many places, to yield 5+ component graph
