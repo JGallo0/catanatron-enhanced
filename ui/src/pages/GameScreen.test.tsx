@@ -1414,3 +1414,44 @@ test("allows any seated human in a multiplayer room to save and pause the match 
     await screen.findByRole("button", { name: /Ir para Sala de Retomada/i })
   ).toBeInTheDocument();
 });
+
+test("renders at most one top-of-map alert at a time (never stacks turn banner and action spotlight)", async () => {
+  const beforeRoad = makeGameState({
+    state_index: 5,
+    current_color: "RED",
+    bot_colors: ["RED"],
+    is_initial_build_phase: true,
+    current_prompt: "BUILD_INITIAL_ROAD",
+    seat_names: { RED: "Guire", BLUE: "pomba" },
+    action_records: [],
+  });
+  const afterRoadAndTurnSwitch = makeGameState({
+    state_index: 6,
+    current_color: "BLUE",
+    bot_colors: ["RED"],
+    is_initial_build_phase: true,
+    current_prompt: "BUILD_INITIAL_SETTLEMENT",
+    seat_names: { RED: "Guire", BLUE: "pomba" },
+    action_records: [[["RED", "BUILD_ROAD", [1, 2]], null]] as GameState["action_records"],
+  });
+
+  const step = deferred<GameState>();
+  vi.mocked(getState).mockResolvedValue(beforeRoad);
+  vi.mocked(postAction).mockReturnValue(step.promise);
+
+  const { container } = renderGameScreen({
+    initialEntry: "/games/game-123?seat=BLUE",
+  });
+  expect(await screen.findByTestId("board")).toBeInTheDocument();
+
+  await act(async () => {
+    step.resolve(afterRoadAndTurnSwitch);
+    await step.promise;
+  });
+
+  const stage = container.querySelector(".game-alert-stage");
+  expect(stage).toBeTruthy();
+  expect(stage?.children.length).toBe(1);
+  expect(container.querySelector(".turn-transition-banner")).toBeTruthy();
+  expect(container.querySelector(".action-spotlight-toast")).toBeNull();
+});
