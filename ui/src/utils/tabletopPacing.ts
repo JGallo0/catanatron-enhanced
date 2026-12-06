@@ -1,13 +1,23 @@
 import type {
+  BuildCityAction,
+  BuildRoadAction,
   Color,
   GameActionRecord,
   GameState,
+  MaritimeTradeAction,
+  PlayYearOfPlentyAction,
   ResourceCard,
+  Tile,
 } from "./api.types";
 import { playerKey } from "./stateUtils";
 import { getPlayerColorMeta, getResourceMeta } from "../config/assetRegistry";
 import { resolvePlayerDisplayName } from "../config/botCatalog";
 import { getCurrentLanguage, type AppLanguage } from "../i18n";
+import {
+  formatTradeBundlePt,
+  humanizeActionRecordPt,
+  humanizeTradeActionPt,
+} from "./promptUtils";
 
 export type GameSpeed = "slow" | "normal" | "fast" | "turbo";
 
@@ -15,6 +25,10 @@ export const GAME_SPEED_STORAGE_KEY = "catan_game_speed_v1";
 export const INTRO_SPLASH_MS = 10000;
 export const TURN_TRANSITION_MS = 3000;
 export const AWARD_CONQUEST_DURATION_MS = 5300;
+export const YIELD_FX_DURATION_MS = 4800;
+export const DISCARD_FX_DURATION_MS = 4600;
+export const VP_FX_DURATION_MS = 4400;
+export const ROBBER_NOTICE_DURATION_MS = 7200;
 
 export function getSavedGameSpeed(): GameSpeed {
   try {
@@ -257,10 +271,45 @@ export function extractTransitionVisuals(
         boughtDevColor: color,
         rollDice: null,
         rollColor: null,
-        actionIcon: "🃏",
+        actionIcon: "📜",
+      };
+    case "PLAY_KNIGHT_CARD":
+      return {
+        recentNodeId: null,
+        recentEdgeId: null,
+        boughtDevColor: null,
+        rollDice: null,
+        rollColor: null,
+        actionIcon: "⚔️",
+      };
+    case "PLAY_MONOPOLY":
+      return {
+        recentNodeId: null,
+        recentEdgeId: null,
+        boughtDevColor: null,
+        rollDice: null,
+        rollColor: null,
+        actionIcon: "💎",
+      };
+    case "PLAY_YEAR_OF_PLENTY":
+      return {
+        recentNodeId: null,
+        recentEdgeId: null,
+        boughtDevColor: null,
+        rollDice: null,
+        rollColor: null,
+        actionIcon: "🌾",
+      };
+    case "PLAY_ROAD_BUILDING":
+      return {
+        recentNodeId: null,
+        recentEdgeId: null,
+        boughtDevColor: null,
+        rollDice: null,
+        rollColor: null,
+        actionIcon: "🛤️",
       };
     case "MOVE_ROBBER":
-    case "PLAY_KNIGHT_CARD":
       return {
         recentNodeId: null,
         recentEdgeId: null,
@@ -354,10 +403,267 @@ export type VpDeltaItem = {
   delta: number;
 };
 
+export type SpotlightCategory =
+  | "dev-buy"
+  | "dev-play"
+  | "build"
+  | "trade"
+  | "roll"
+  | "intro"
+  | "default";
+
+export type SpotlightToastData = {
+  id: number;
+  text: string;
+  detail?: string;
+  badge?: string;
+  color: Color;
+  icon: string;
+  category: SpotlightCategory;
+  durationMs: number;
+  highPriority?: boolean;
+};
+
+function shortTileLabel(tile: Tile): string {
+  return tile.type === "RESOURCE_TILE" ? String(tile.number) : "";
+}
+
+/**
+ * Formats an action record into a scannable, high-legibility top-of-map spotlight card.
+ * Returns null for actions already surfaced by dedicated banners (END_TURN, MOVE_ROBBER,
+ * DISCARD_RESOURCE) so they never overwrite or duplicate high-impact events.
+ */
+export function buildActionSpotlightMeta(
+  gameState: GameState,
+  record: GameActionRecord | undefined,
+  lang: AppLanguage = getCurrentLanguage()
+): Omit<SpotlightToastData, "id"> | null {
+  if (!record || !record[0]) return null;
+  const [action] = record;
+  const [color, actionType] = action;
+
+  if (
+    actionType === "END_TURN" ||
+    actionType === "MOVE_ROBBER" ||
+    actionType === "DISCARD_RESOURCE"
+  ) {
+    return null;
+  }
+
+  const en = lang === "en";
+  const colorMeta = getPlayerColorMeta(lang);
+  const resMeta = getResourceMeta(lang);
+  const player = resolvePlayerDisplayName(
+    gameState,
+    color,
+    colorMeta[color]?.label || color
+  );
+  const visuals = extractTransitionVisuals(record);
+
+  switch (actionType) {
+    case "BUY_DEVELOPMENT_CARD":
+      return {
+        color,
+        icon: "📜",
+        category: "dev-buy",
+        badge: en ? "DEV CARD" : "CARTA DEV",
+        text: en
+          ? `${player} bought a Development Card`
+          : `${player} comprou Carta de Desenvolvimento`,
+        durationMs: 5600,
+        highPriority: true,
+      };
+    case "PLAY_KNIGHT_CARD":
+      return {
+        color,
+        icon: "⚔️",
+        category: "dev-play",
+        badge: en ? "KNIGHT" : "CAVALEIRO",
+        text: en ? `${player} played Knight` : `${player} usou Cavaleiro`,
+        detail: en ? "Moving the Robber" : "Movendo o Ladrão",
+        durationMs: 5600,
+        highPriority: true,
+      };
+    case "PLAY_MONOPOLY": {
+      const res = action[2] as ResourceCard;
+      const resName = resMeta[res]?.label || res;
+      return {
+        color,
+        icon: "💎",
+        category: "dev-play",
+        badge: en ? "MONOPOLY" : "MONOPÓLIO",
+        text: en
+          ? `${player} monopolized ${resName}!`
+          : `${player} monopolizou ${resName}!`,
+        detail: en
+          ? `Collected all ${resName} on the table`
+          : `Coletou todo ${resName} da mesa`,
+        durationMs: 6200,
+        highPriority: true,
+      };
+    }
+    case "PLAY_YEAR_OF_PLENTY": {
+      const yop = action as PlayYearOfPlentyAction;
+      const first = resMeta[yop[2][0]]?.label || yop[2][0];
+      const second = yop[2][1] ? resMeta[yop[2][1]]?.label || yop[2][1] : "";
+      return {
+        color,
+        icon: "🌾",
+        category: "dev-play",
+        badge: en ? "YEAR OF PLENTY" : "ANO DA FARTURA",
+        text: en
+          ? `${player} played Year of Plenty`
+          : `${player} usou Ano da Fartura`,
+        detail: second ? `+1 ${first}  •  +1 ${second}` : `+1 ${first}`,
+        durationMs: 5800,
+        highPriority: true,
+      };
+    }
+    case "PLAY_ROAD_BUILDING":
+      return {
+        color,
+        icon: "🛤️",
+        category: "dev-play",
+        badge: en ? "ROAD BUILDING" : "CONSTRUÇÃO DE ESTRADAS",
+        text: en
+          ? `${player} played Road Building`
+          : `${player} usou Construção de Estradas`,
+        detail: en ? "+2 free roads" : "+2 estradas grátis",
+        durationMs: 5800,
+        highPriority: true,
+      };
+    case "BUILD_CITY": {
+      const nodeId = (action as BuildCityAction)[2];
+      const tiles = (gameState.adjacent_tiles?.[nodeId] || [])
+        .map(shortTileLabel)
+        .filter(Boolean)
+        .join("–");
+      return {
+        color,
+        icon: "🏰",
+        category: "build",
+        badge: en ? "CITY" : "CIDADE",
+        text: en ? `${player} built a City` : `${player} construiu Cidade`,
+        detail: tiles ? (en ? `Hexes ${tiles}` : `Terrenos ${tiles}`) : undefined,
+        durationMs: 5200,
+        highPriority: true,
+      };
+    }
+    case "BUILD_SETTLEMENT": {
+      const nodeId = Number(action[2]);
+      const tiles = (gameState.adjacent_tiles?.[nodeId] || [])
+        .map(shortTileLabel)
+        .filter(Boolean)
+        .join("–");
+      return {
+        color,
+        icon: "🏠",
+        category: "build",
+        badge: en ? "SETTLEMENT" : "ALDEIA",
+        text: en ? `${player} built a Settlement` : `${player} construiu Aldeia`,
+        detail: tiles ? (en ? `Hexes ${tiles}` : `Terrenos ${tiles}`) : undefined,
+        durationMs: 4600,
+      };
+    }
+    case "BUILD_ROAD": {
+      const edge = (action as BuildRoadAction)[2];
+      const a = (gameState.adjacent_tiles?.[edge[0]] || []).flatMap((t) =>
+        "id" in t ? [t.id] : []
+      );
+      const b = (gameState.adjacent_tiles?.[edge[1]] || []).flatMap((t) =>
+        "id" in t ? [t.id] : []
+      );
+      const sharedIds = a.filter((id) => b.includes(id));
+      const tiles = sharedIds
+        .map((id) => {
+          const found = gameState.tiles.find(
+            (pt) => "id" in pt.tile && pt.tile.id === id
+          );
+          return found ? shortTileLabel(found.tile) : "";
+        })
+        .filter(Boolean)
+        .join("–");
+      return {
+        color,
+        icon: "🛤️",
+        category: "build",
+        badge: en ? "ROAD" : "ESTRADA",
+        text: en ? `${player} built a Road` : `${player} construiu Estrada`,
+        detail: tiles ? (en ? `Between ${tiles}` : `Entre ${tiles}`) : undefined,
+        durationMs: 4000,
+      };
+    }
+    case "MARITIME_TRADE":
+      return {
+        color,
+        icon: "⚓",
+        category: "trade",
+        badge: en ? "MARITIME TRADE" : "TROCA MARÍTIMA",
+        text: en ? `${player} traded` : `${player} trocou`,
+        detail: humanizeTradeActionPt(action as MaritimeTradeAction, lang),
+        durationMs: 4600,
+      };
+    case "CONFIRM_TRADE": {
+      const val = (action[2] as [...number[], Color]) || [];
+      const giveStr = formatTradeBundlePt(val.slice(0, 5) as number[], lang);
+      const askStr = formatTradeBundlePt(val.slice(5, 10) as number[], lang);
+      const partnerColor = val[10] as Color;
+      const partnerName = resolvePlayerDisplayName(
+        gameState,
+        partnerColor,
+        colorMeta[partnerColor]?.label || String(partnerColor)
+      );
+      return {
+        color,
+        icon: "🤝",
+        category: "trade",
+        badge: en ? "TRADE CLOSED" : "TROCA FECHADA",
+        text: `${player} ↔ ${partnerName}`,
+        detail: `${giveStr}  ⇄  ${askStr}`,
+        durationMs: 5400,
+        highPriority: true,
+      };
+    }
+    case "OFFER_TRADE": {
+      const val = (action[2] as number[]) || [];
+      const giveStr = formatTradeBundlePt(val.slice(0, 5), lang);
+      const askStr = formatTradeBundlePt(val.slice(5, 10), lang);
+      return {
+        color,
+        icon: "⚖️",
+        category: "trade",
+        badge: en ? "TRADE OFFER" : "PROPOSTA DE TROCA",
+        text: en ? `${player} offered trade` : `${player} propôs troca`,
+        detail: `${giveStr}  →  ${askStr}`,
+        durationMs: 4600,
+      };
+    }
+    case "ROLL":
+      return {
+        color,
+        icon: "🎲",
+        category: "roll",
+        badge: en ? "DICE" : "DADOS",
+        text: humanizeActionRecordPt(gameState, record, lang),
+        durationMs: 3600,
+      };
+    default:
+      return {
+        color,
+        icon: visuals.actionIcon,
+        category: "default",
+        text: humanizeActionRecordPt(gameState, record, lang),
+        durationMs: 4200,
+      };
+  }
+}
+
 export type RobberNoticeFX = {
   attackerColor: Color;
   victimColor: Color | null;
   message: string;
+  headline: string;
+  detail: string;
   tone: "safe" | "victim" | "attacker" | "neutral";
 };
 
@@ -639,6 +945,7 @@ export function extractBatchTransitionFX(
     const moveVal = Array.isArray(action[2]) ? action[2] : [];
     const targetCoordKey = JSON.stringify(moveVal[0]);
     let tileDesc = "";
+    let tileShort = en ? "Desert" : "Deserto";
     for (const pt of nextState.tiles || []) {
       if (JSON.stringify(pt.coordinate) === targetCoordKey) {
         if (pt.tile.type === "RESOURCE_TILE") {
@@ -646,8 +953,10 @@ export function extractBatchTransitionFX(
           tileDesc = en
             ? ` to ${pt.tile.number} (${rLabel})`
             : ` para ${pt.tile.number} (${rLabel})`;
+          tileShort = `${pt.tile.number} (${rLabel})`;
         } else if (pt.tile.type === "DESERT") {
           tileDesc = en ? " to the Desert" : " para o Deserto";
+          tileShort = en ? "Desert" : "Deserto";
         }
         break;
       }
@@ -669,6 +978,14 @@ export function extractBatchTransitionFX(
         attackerColor,
         victimColor: null,
         tone: "safe",
+        headline: `${attackerName} → ${tileShort}`,
+        detail: spared
+          ? en
+            ? "You were spared! (nobody robbed)"
+            : "Você não foi roubado! (ninguém roubado)"
+          : en
+            ? "Nobody was robbed"
+            : "Ninguém foi roubado",
         message: spared
           ? en
             ? `🛡️ You were spared! (${attackerName} moved the Robber${tileDesc})`
@@ -682,6 +999,10 @@ export function extractBatchTransitionFX(
         attackerColor,
         victimColor,
         tone: "victim",
+        headline: `${attackerName} → ${tileShort}`,
+        detail: en
+          ? "Stole 1 resource from You!"
+          : "Roubou 1 recurso de Você!",
         message: en
           ? `🥷 ${attackerName} moved the Robber${tileDesc} and stole 1 resource from You!`
           : `🥷 ${attackerName} moveu o Ladrão${tileDesc} e roubou 1 recurso de Você!`,
@@ -710,6 +1031,10 @@ export function extractBatchTransitionFX(
         attackerColor,
         victimColor,
         tone: "attacker",
+        headline: `${en ? "You" : "Você"} → ${tileShort}`,
+        detail: en
+          ? `Stole 1 resource from ${victimName}!`
+          : `Roubou 1 recurso de ${victimName}!`,
         message: en
           ? `🥷 You moved the Robber${tileDesc} and stole 1 resource from ${victimName}!`
           : `🥷 Você moveu o Ladrão${tileDesc} e roubou 1 recurso de ${victimName}!`,
@@ -721,6 +1046,14 @@ export function extractBatchTransitionFX(
         attackerColor,
         victimColor,
         tone: isObserverNotHit ? "safe" : "neutral",
+        headline: `${attackerName} → ${tileShort}`,
+        detail: isObserverNotHit
+          ? en
+            ? `Stole 1 from ${victimName} • You were spared!`
+            : `Roubou 1 de ${victimName} • Você não foi roubado!`
+          : en
+            ? `Stole 1 resource from ${victimName}`
+            : `Roubou 1 recurso de ${victimName}`,
         message: isObserverNotHit
           ? en
             ? `🥷 ${attackerName} moved the Robber${tileDesc} and stole 1 resource from ${victimName} • You were spared!`

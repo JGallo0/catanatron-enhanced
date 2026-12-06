@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, test } from "vitest";
 import {
   AWARD_CONQUEST_DURATION_MS,
+  DISCARD_FX_DURATION_MS,
   INTRO_SPLASH_MS,
+  ROBBER_NOTICE_DURATION_MS,
   TURN_TRANSITION_MS,
+  VP_FX_DURATION_MS,
+  YIELD_FX_DURATION_MS,
+  buildActionSpotlightMeta,
   cycleGameSpeed,
   electBotCoordinator,
   extractBatchTransitionFX,
@@ -334,5 +339,74 @@ describe("tabletopPacing", () => {
       current_prompt: "PLAY_TURN",
     });
     expect(getMultiplayerPollIntervalMs(botTurn, "BLUE", false)).toBe(350);
+  });
+
+  test("builds structured scannable spotlights for dev cards, builds, and suppresses redundant END_TURN/MOVE_ROBBER", () => {
+    const gs = makeGameState({
+      seat_names: { RED: "Creitu", BLUE: "João" },
+    });
+
+    const devBuy = buildActionSpotlightMeta(
+      gs,
+      [["RED", "BUY_DEVELOPMENT_CARD", null], "KNIGHT"] as any,
+      "pt"
+    );
+    expect(devBuy).toMatchObject({
+      category: "dev-buy",
+      badge: "CARTA DEV",
+      icon: "📜",
+      highPriority: true,
+    });
+    expect(devBuy!.durationMs).toBeGreaterThanOrEqual(5500);
+
+    const mono = buildActionSpotlightMeta(
+      gs,
+      [["RED", "PLAY_MONOPOLY", "ORE"], null] as any,
+      "pt"
+    );
+    expect(mono).toMatchObject({
+      category: "dev-play",
+      badge: "MONOPÓLIO",
+      icon: "💎",
+      highPriority: true,
+    });
+    expect(mono!.durationMs).toBeGreaterThanOrEqual(6000);
+
+    const yop = buildActionSpotlightMeta(
+      gs,
+      [["RED", "PLAY_YEAR_OF_PLENTY", ["WOOD", "WHEAT"]], null] as any,
+      "pt"
+    );
+    expect(yop).toMatchObject({
+      category: "dev-play",
+      badge: "ANO DA FARTURA",
+      icon: "🌾",
+      detail: "+1 Madeira  •  +1 Trigo",
+    });
+
+    // Redundant events return null so they never overwrite active high-impact alerts
+    expect(
+      buildActionSpotlightMeta(gs, [["RED", "END_TURN", null], null] as any, "pt")
+    ).toBeNull();
+    expect(
+      buildActionSpotlightMeta(
+        gs,
+        [["RED", "MOVE_ROBBER", [[0, 0, 0], "BLUE"]], null] as any,
+        "pt"
+      )
+    ).toBeNull();
+    expect(
+      buildActionSpotlightMeta(
+        gs,
+        [["RED", "DISCARD_RESOURCE", "WOOD"], "WOOD"] as any,
+        "pt"
+      )
+    ).toBeNull();
+
+    // Extended readable durations for per-player resource gains, discards, VP and robber banner
+    expect(YIELD_FX_DURATION_MS).toBeGreaterThanOrEqual(4500);
+    expect(DISCARD_FX_DURATION_MS).toBeGreaterThanOrEqual(4500);
+    expect(VP_FX_DURATION_MS).toBeGreaterThanOrEqual(4200);
+    expect(ROBBER_NOTICE_DURATION_MS).toBeGreaterThanOrEqual(7000);
   });
 });
