@@ -1251,21 +1251,42 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
         ? buildActionSpotlightMeta(gs, spotlightRecord, activeLang)
         : null;
 
-      if (spotlightMeta) {
-        const effectiveDuration =
-          spotlightMeta.durationMs +
-          (hasNewRoll && spotlightRecord === batchRollRecord
-            ? getRollSpinDurationMs(gameSpeedRef.current)
-            : 0);
+      if (batchFx.robberEvent) {
+        // Dedicated Robber card owns the single alert slot; clear any prior spotlight
         if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-        setSpotlightToast({
-          ...spotlightMeta,
-          id: fxCounterRef.current++,
-          durationMs: effectiveDuration,
-        });
-        toastTimerRef.current = setTimeout(() => {
+        setSpotlightToast(null);
+      } else if (spotlightMeta) {
+        const suppressBehindTurnBanner =
+          Boolean(batchFx.turnHandoff) && !spotlightMeta.highPriority;
+        if (suppressBehindTurnBanner) {
+          if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
           setSpotlightToast(null);
-        }, effectiveDuration);
+        } else {
+          const effectiveDuration =
+            spotlightMeta.durationMs +
+            (hasNewRoll && spotlightRecord === batchRollRecord
+              ? getRollSpinDurationMs(gameSpeedRef.current)
+              : 0) +
+            (batchFx.turnHandoff ? TURN_TRANSITION_MS : 0);
+          if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+          setSpotlightToast({
+            ...spotlightMeta,
+            id: fxCounterRef.current++,
+            durationMs: effectiveDuration,
+          });
+          toastTimerRef.current = setTimeout(() => {
+            setSpotlightToast(null);
+          }, effectiveDuration);
+        }
+      } else if (batchFx.turnHandoff) {
+        // Clear any lingering low-priority toast when the turn changes
+        setSpotlightToast((prev) => {
+          if (prev && !prev.highPriority) {
+            if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+            return null;
+          }
+          return prev;
+        });
       }
 
       if (latestRecord && latestRecord[0]) {
@@ -2068,161 +2089,172 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
         />
       </nav>
 
-      {((turnPauseBanner && !introActive) || robberNotice || spotlightToast) && (
-        <div
-          className={cn("game-alert-stage", {
-            "game-alert-stage--below-seat-fx":
-              yieldFX.length > 0 || discardDrops.length > 0 || vpFX.length > 0,
-          })}
-        >
-          {turnPauseBanner && !introActive && (
-            <div
-              key={turnPauseBanner.id}
-              className={cn("turn-transition-banner", {
-                "is-local": turnPauseBanner.isLocal,
-              })}
-              style={
-                {
-                  "--turn-color":
-                    colorMeta[turnPauseBanner.color]?.primary || "#facc15",
-                  "--turn-glow":
-                    colorMeta[turnPauseBanner.color]?.glow ||
-                    "rgba(250, 204, 21, 0.55)",
-                  "--alert-duration": `${TURN_TRANSITION_MS}ms`,
-                } as React.CSSProperties
-              }
-              role="status"
-              aria-live="polite"
-            >
-              <span className="turn-transition-banner__crest" aria-hidden="true">
-                <span
-                  className="turn-transition-banner__dot"
-                  style={{
-                    background:
+      {(() => {
+        const activeTopAlert: "robber" | "turn" | "spotlight" | null =
+          robberNotice
+            ? "robber"
+            : turnPauseBanner && !introActive
+              ? "turn"
+              : spotlightToast
+                ? "spotlight"
+                : null;
+        if (!activeTopAlert) return null;
+        return (
+          <div
+            className={cn("game-alert-stage", {
+              "game-alert-stage--below-seat-fx":
+                yieldFX.length > 0 || discardDrops.length > 0 || vpFX.length > 0,
+            })}
+          >
+            {activeTopAlert === "turn" && turnPauseBanner && (
+              <div
+                key={turnPauseBanner.id}
+                className={cn("turn-transition-banner", {
+                  "is-local": turnPauseBanner.isLocal,
+                })}
+                style={
+                  {
+                    "--turn-color":
                       colorMeta[turnPauseBanner.color]?.primary || "#facc15",
-                  }}
-                />
-              </span>
-              <span className="turn-transition-banner__content">
-                {turnPauseBanner.isLocal && (
-                  <span className="turn-transition-banner__kicker">
-                    {t("⚡ SUA VEZ", "⚡ YOUR TURN")}
-                  </span>
-                )}
-                <span className="turn-transition-banner__text">
-                  {turnPauseBanner.isLocal
-                    ? t(
-                        `Vez de ${turnPauseBanner.name} — Sua vez!`,
-                        `${turnPauseBanner.name}'s Turn — Your turn!`
-                      )
-                    : t(
-                        `Vez de ${turnPauseBanner.name}`,
-                        `${turnPauseBanner.name}'s Turn`
-                      )}
-                </span>
-              </span>
-              <span className="turn-transition-banner__shimmer" aria-hidden="true" />
-              <span className="game-alert-timer" aria-hidden="true" />
-            </div>
-          )}
-
-          {robberNotice && (
-            <div
-              key={robberNotice.id}
-              className={cn(
-                "game-robber-notice",
-                `game-robber-notice--${robberNotice.tone}`
-              )}
-              style={
-                {
-                  "--alert-duration": `${ROBBER_NOTICE_DURATION_MS}ms`,
-                } as React.CSSProperties
-              }
-              role="status"
-              aria-live="polite"
-            >
-              <span className="game-robber-notice__badge" aria-hidden="true">
-                {t("🥷 LADRÃO", "🥷 ROBBER")}
-              </span>
-              <div className="game-robber-notice__body">
-                <span className="game-robber-notice__headline">
-                  {robberNotice.headline}
-                </span>
-                <span className="game-robber-notice__text">
-                  {robberNotice.detail}
-                </span>
-              </div>
-              <span className="game-alert-timer" aria-hidden="true" />
-            </div>
-          )}
-
-          {spotlightToast && (
-            <div
-              key={spotlightToast.id}
-              className={cn(
-                "action-spotlight-toast",
-                `action-spotlight-toast--${spotlightToast.category}`,
-                { "action-spotlight-toast--high": spotlightToast.highPriority }
-              )}
-              style={
-                {
-                  "--toast-color":
-                    colorMeta[spotlightToast.color]?.primary || "#facc15",
-                  "--toast-glow":
-                    colorMeta[spotlightToast.color]?.glow ||
-                    "rgba(250, 204, 21, 0.35)",
-                  "--alert-duration": `${spotlightToast.durationMs}ms`,
-                } as React.CSSProperties
-              }
-              role="status"
-              aria-live="polite"
-            >
-              <span
-                className="action-spotlight-toast__medallion"
-                aria-hidden="true"
+                    "--turn-glow":
+                      colorMeta[turnPauseBanner.color]?.glow ||
+                      "rgba(250, 204, 21, 0.55)",
+                    "--alert-duration": `${TURN_TRANSITION_MS}ms`,
+                  } as React.CSSProperties
+                }
+                role="status"
+                aria-live="polite"
               >
-                <span className="action-spotlight-toast__icon">
-                  {spotlightToast.icon}
+                <span className="turn-transition-banner__crest" aria-hidden="true">
+                  <span
+                    className="turn-transition-banner__dot"
+                    style={{
+                      background:
+                        colorMeta[turnPauseBanner.color]?.primary || "#facc15",
+                    }}
+                  />
                 </span>
-                <span
-                  className="action-spotlight-toast__dot"
-                  style={{
-                    background:
-                      colorMeta[spotlightToast.color]?.primary || "#facc15",
-                  }}
-                />
-              </span>
-              <div className="action-spotlight-toast__body">
-                <div className="action-spotlight-toast__top">
-                  {spotlightToast.badge && (
-                    <span className="action-spotlight-toast__badge">
-                      {spotlightToast.badge}
+                <span className="turn-transition-banner__content">
+                  {turnPauseBanner.isLocal && (
+                    <span className="turn-transition-banner__kicker">
+                      {t("⚡ SUA VEZ", "⚡ YOUR TURN")}
                     </span>
                   )}
-                  <span className="action-spotlight-toast__text">
-                    {isRollingDice &&
-                    spotlightToast.category === "roll" &&
-                    latestActionRecord?.[0][1] === "ROLL"
-                      ? t("Rolando os dados…", "Rolling the dice…")
-                      : spotlightToast.text}
+                  <span className="turn-transition-banner__text">
+                    {turnPauseBanner.isLocal
+                      ? t(
+                          `Vez de ${turnPauseBanner.name} — Sua vez!`,
+                          `${turnPauseBanner.name}'s Turn — Your turn!`
+                        )
+                      : t(
+                          `Vez de ${turnPauseBanner.name}`,
+                          `${turnPauseBanner.name}'s Turn`
+                        )}
+                  </span>
+                </span>
+                <span className="turn-transition-banner__shimmer" aria-hidden="true" />
+                <span className="game-alert-timer" aria-hidden="true" />
+              </div>
+            )}
+
+            {activeTopAlert === "robber" && robberNotice && (
+              <div
+                key={robberNotice.id}
+                className={cn(
+                  "game-robber-notice",
+                  `game-robber-notice--${robberNotice.tone}`
+                )}
+                style={
+                  {
+                    "--alert-duration": `${ROBBER_NOTICE_DURATION_MS}ms`,
+                  } as React.CSSProperties
+                }
+                role="status"
+                aria-live="polite"
+              >
+                <span className="game-robber-notice__badge" aria-hidden="true">
+                  {t("🥷 LADRÃO", "🥷 ROBBER")}
+                </span>
+                <div className="game-robber-notice__body">
+                  <span className="game-robber-notice__headline">
+                    {robberNotice.headline}
+                  </span>
+                  <span className="game-robber-notice__text">
+                    {robberNotice.detail}
                   </span>
                 </div>
-                {spotlightToast.detail &&
-                  !(
-                    isRollingDice &&
-                    spotlightToast.category === "roll" &&
-                    latestActionRecord?.[0][1] === "ROLL"
-                  ) && (
-                    <span className="action-spotlight-toast__detail">
-                      {spotlightToast.detail}
-                    </span>
-                  )}
+                <span className="game-alert-timer" aria-hidden="true" />
               </div>
-              <span className="game-alert-timer" aria-hidden="true" />
-            </div>
-          )}
-        </div>
-      )}
+            )}
+
+            {activeTopAlert === "spotlight" && spotlightToast && (
+              <div
+                key={spotlightToast.id}
+                className={cn(
+                  "action-spotlight-toast",
+                  `action-spotlight-toast--${spotlightToast.category}`,
+                  { "action-spotlight-toast--high": spotlightToast.highPriority }
+                )}
+                style={
+                  {
+                    "--toast-color":
+                      colorMeta[spotlightToast.color]?.primary || "#facc15",
+                    "--toast-glow":
+                      colorMeta[spotlightToast.color]?.glow ||
+                      "rgba(250, 204, 21, 0.35)",
+                    "--alert-duration": `${spotlightToast.durationMs}ms`,
+                  } as React.CSSProperties
+                }
+                role="status"
+                aria-live="polite"
+              >
+                <span
+                  className="action-spotlight-toast__medallion"
+                  aria-hidden="true"
+                >
+                  <span className="action-spotlight-toast__icon">
+                    {spotlightToast.icon}
+                  </span>
+                  <span
+                    className="action-spotlight-toast__dot"
+                    style={{
+                      background:
+                        colorMeta[spotlightToast.color]?.primary || "#facc15",
+                    }}
+                  />
+                </span>
+                <div className="action-spotlight-toast__body">
+                  <div className="action-spotlight-toast__top">
+                    {spotlightToast.badge && (
+                      <span className="action-spotlight-toast__badge">
+                        {spotlightToast.badge}
+                      </span>
+                    )}
+                    <span className="action-spotlight-toast__text">
+                      {isRollingDice &&
+                      spotlightToast.category === "roll" &&
+                      latestActionRecord?.[0][1] === "ROLL"
+                        ? t("Rolando os dados…", "Rolling the dice…")
+                        : spotlightToast.text}
+                    </span>
+                  </div>
+                  {spotlightToast.detail &&
+                    !(
+                      isRollingDice &&
+                      spotlightToast.category === "roll" &&
+                      latestActionRecord?.[0][1] === "ROLL"
+                    ) && (
+                      <span className="action-spotlight-toast__detail">
+                        {spotlightToast.detail}
+                      </span>
+                    )}
+                </div>
+                <span className="game-alert-timer" aria-hidden="true" />
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {!isRollingDice && cardGainBatches.length > 0 && (
         <CardGainOverlay
