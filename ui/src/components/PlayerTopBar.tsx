@@ -628,22 +628,38 @@ function PlayerCard({
               🏆 +{vp.delta} {t("PV", "VP")}
             </div>
           ))}
-          {yieldItems.map((y) => {
-            const rMeta = resourceMeta[y.resource];
-            return (
-              <div
-                key={y.id}
-                className="cu-float-yield-pill"
-                style={{ borderColor: rMeta?.borderColor || "#4ade80" }}
-                title={`+${y.amount} ${rMeta?.label || y.resource}`}
-              >
-                <ResourceIcon resource={y.resource} size={14} />
-                <span>
-                  +{y.amount} {rMeta?.label || y.resource}
-                </span>
-              </div>
-            );
-          })}
+          {yieldItems.length > 0 && (
+            <div
+              className="cu-yield-drop-row"
+              aria-label={t(
+                `${seat.name} recebeu ${yieldItems.map((y) => `+${y.amount} ${resourceMeta[y.resource]?.label || y.resource}`).join(", ")}`,
+                `${seat.name} received ${yieldItems.map((y) => `+${y.amount} ${resourceMeta[y.resource]?.label || y.resource}`).join(", ")}`
+              )}
+            >
+              {yieldItems.map((y, idx) => {
+                const rMeta = resourceMeta[y.resource];
+                return (
+                  <div
+                    key={y.id}
+                    className="cu-float-yield-pill"
+                    style={
+                      {
+                        borderColor: rMeta?.borderColor || "#4ade80",
+                        animationDelay: `${Math.min(idx, 4) * 70}ms`,
+                      } as React.CSSProperties
+                    }
+                    title={`+${y.amount} ${rMeta?.label || y.resource}`}
+                  >
+                    <ResourceIcon resource={y.resource} size={18} />
+                    <span className="cu-float-yield-pill__qty">+{y.amount}</span>
+                    <span className="cu-float-yield-pill__label">
+                      {rMeta?.label || y.resource}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
           {discardDrops.length > 0 && (
             <div
               className="cu-discard-drop-row"
@@ -661,7 +677,7 @@ function PlayerCard({
                     style={
                       {
                         borderColor: rMeta?.borderColor || "#ef4444",
-                        animationDelay: `${Math.min(idx, 5) * 90}ms`,
+                        animationDelay: `${Math.min(idx, 5) * 80}ms`,
                       } as React.CSSProperties
                     }
                     title={t(
@@ -669,7 +685,7 @@ function PlayerCard({
                       `Discarded ${rMeta?.label || drop.resource}`
                     )}
                   >
-                    <ResourceIcon resource={drop.resource} size={15} />
+                    <ResourceIcon resource={drop.resource} size={17} />
                     <span className="cu-discard-card-drop__label">
                       −{rMeta?.label || drop.resource}
                     </span>

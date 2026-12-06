@@ -110,11 +110,17 @@ import {
   type AwardConquestFX,
   type GameSpeed,
   type RobberNoticeFX,
+  type SpotlightToastData,
   type TurnHandoffFX,
   type VictimRobbedFX,
   AWARD_CONQUEST_DURATION_MS,
+  DISCARD_FX_DURATION_MS,
   INTRO_SPLASH_MS,
+  ROBBER_NOTICE_DURATION_MS,
   TURN_TRANSITION_MS,
+  VP_FX_DURATION_MS,
+  YIELD_FX_DURATION_MS,
+  buildActionSpotlightMeta,
   cycleGameSpeed,
   electBotCoordinator,
   extractBatchTransitionFX,
@@ -231,11 +237,8 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
   const [isReclaiming, setIsReclaiming] = useState(false);
   const hasAbandonedRef = useRef(false);
 
-  const [spotlightToast, setSpotlightToast] = useState<{
-    text: string;
-    color: Color;
-    icon: string;
-  } | null>(null);
+  const [spotlightToast, setSpotlightToast] =
+    useState<SpotlightToastData | null>(null);
   const [diceStage, setDiceStage] = useState<{
     open: boolean;
     rolling: boolean;
@@ -252,13 +255,15 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
   const [introDismissedForGameId, setIntroDismissedForGameId] = useState<
     string | null
   >(null);
-  const [turnPauseBanner, setTurnPauseBanner] = useState<TurnHandoffFX | null>(
-    null
-  );
+  const [turnPauseBanner, setTurnPauseBanner] = useState<
+    (TurnHandoffFX & { id: number }) | null
+  >(null);
   const [discardDrops, setDiscardDrops] = useState<FloatingDiscardFX[]>([]);
   const [yieldFX, setYieldFX] = useState<FloatingYieldFX[]>([]);
   const [vpFX, setVpFX] = useState<FloatingVpFX[]>([]);
-  const [robberNotice, setRobberNotice] = useState<RobberNoticeFX | null>(null);
+  const [robberNotice, setRobberNotice] = useState<
+    (RobberNoticeFX & { id: number }) | null
+  >(null);
   const [robbedEvent, setRobbedEvent] = useState<
     (VictimRobbedFX & { id: number }) | null
   >(null);
@@ -1019,6 +1024,8 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
         );
         if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
         setSpotlightToast({
+          id: fxCounterRef.current++,
+          badge: tr("INÍCIO", "MATCH START", activeLang),
           text: starterIsLocal
             ? tr(
                 "Ordem sorteada: Você inicia a partida!",
@@ -1032,6 +1039,8 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
               ),
           color: gs.current_color,
           icon: "🎲",
+          category: "intro",
+          durationMs: INTRO_SPLASH_MS,
         });
         toastTimerRef.current = setTimeout(() => {
           setSpotlightToast(null);
@@ -1098,7 +1107,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
         const t = setTimeout(() => {
           fxCleanupTimersRef.current.delete(t);
           setDiscardDrops((prev) => prev.filter((item) => !createdIds.has(item.id)));
-        }, 2500);
+        }, DISCARD_FX_DURATION_MS);
         fxCleanupTimersRef.current.add(t);
       }
 
@@ -1113,11 +1122,11 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
         const revealDelay = isRollLatest ? getRollSpinDurationMs(gameSpeedRef.current) : 0;
         const t = setTimeout(() => {
           fxCleanupTimersRef.current.delete(t);
-          setYieldFX((prev) => [...prev.slice(-10), ...createdYields]);
+          setYieldFX((prev) => [...prev.slice(-12), ...createdYields]);
           const cleanup = setTimeout(() => {
             fxCleanupTimersRef.current.delete(cleanup);
             setYieldFX((prev) => prev.filter((item) => !createdIds.has(item.id)));
-          }, 2300);
+          }, YIELD_FX_DURATION_MS);
           fxCleanupTimersRef.current.add(cleanup);
         }, revealDelay);
         fxCleanupTimersRef.current.add(t);
@@ -1134,16 +1143,19 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
         const t = setTimeout(() => {
           fxCleanupTimersRef.current.delete(t);
           setVpFX((prev) => prev.filter((item) => !createdIds.has(item.id)));
-        }, 2500);
+        }, VP_FX_DURATION_MS);
         fxCleanupTimersRef.current.add(t);
       }
 
       if (batchFx.robberEvent) {
         if (robberNoticeTimerRef.current) clearTimeout(robberNoticeTimerRef.current);
-        setRobberNotice(batchFx.robberEvent);
+        setRobberNotice({
+          ...batchFx.robberEvent,
+          id: fxCounterRef.current++,
+        });
         robberNoticeTimerRef.current = setTimeout(() => {
           setRobberNotice(null);
-        }, 6200);
+        }, ROBBER_NOTICE_DURATION_MS);
       }
 
       if (batchFx.stolenEvent) {
@@ -1163,7 +1175,10 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
 
       if (batchFx.turnHandoff) {
         if (turnPauseTimerRef.current) clearTimeout(turnPauseTimerRef.current);
-        setTurnPauseBanner(batchFx.turnHandoff);
+        setTurnPauseBanner({
+          ...batchFx.turnHandoff,
+          id: fxCounterRef.current++,
+        });
         turnPauseTimerRef.current = setTimeout(() => {
           setTurnPauseBanner(null);
         }, TURN_TRANSITION_MS);
@@ -1228,19 +1243,35 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
         }
       }
 
-      if (latestRecord && latestRecord[0]) {
-        const visuals = extractTransitionVisuals(latestRecord);
-        const actorColor = latestRecord[0][0];
+      const spotlightRecord =
+        [...batchFx.newRecords]
+          .reverse()
+          .find((rec) => buildActionSpotlightMeta(gs, rec, activeLang) !== null) ??
+        null;
+      const spotlightMeta = spotlightRecord
+        ? buildActionSpotlightMeta(gs, spotlightRecord, activeLang)
+        : null;
 
+      if (spotlightMeta) {
+        const effectiveDuration =
+          spotlightMeta.durationMs +
+          (hasNewRoll && spotlightRecord === batchRollRecord
+            ? getRollSpinDurationMs(gameSpeedRef.current)
+            : 0);
         if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
         setSpotlightToast({
-          text: humanizeActionRecordPt(gs, latestRecord, activeLang),
-          color: actorColor,
-          icon: visuals.actionIcon,
+          ...spotlightMeta,
+          id: fxCounterRef.current++,
+          durationMs: effectiveDuration,
         });
         toastTimerRef.current = setTimeout(() => {
           setSpotlightToast(null);
-        }, 3600 + (hasNewRoll ? getRollSpinDurationMs(gameSpeedRef.current) : 0));
+        }, effectiveDuration);
+      }
+
+      if (latestRecord && latestRecord[0]) {
+        const visuals = extractTransitionVisuals(latestRecord);
+        const actorColor = latestRecord[0][0];
 
         if (
           visuals.recentNodeId !== null ||
@@ -2036,29 +2067,159 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
         />
       </nav>
 
-      {spotlightToast && (
+      {((turnPauseBanner && !introActive) || robberNotice || spotlightToast) && (
         <div
-          className="action-spotlight-toast"
-          style={{
-            borderColor:
-              colorMeta[spotlightToast.color]?.primary || "#facc15",
-          }}
-          role="status"
-          aria-live="polite"
+          className={cn("game-alert-stage", {
+            "game-alert-stage--below-seat-fx":
+              yieldFX.length > 0 || discardDrops.length > 0 || vpFX.length > 0,
+          })}
         >
-          <span
-            className="action-spotlight-toast__dot"
-            style={{
-              background:
-                colorMeta[spotlightToast.color]?.primary || "#facc15",
-            }}
-          />
-          <span className="action-spotlight-toast__icon" aria-hidden="true">
-            {spotlightToast.icon}
-          </span>
-          <span className="action-spotlight-toast__text">
-            {isRollingDice && latestActionRecord?.[0][1] === "ROLL" ? "Rolando os dados…" : spotlightToast.text}
-          </span>
+          {turnPauseBanner && !introActive && (
+            <div
+              key={turnPauseBanner.id}
+              className={cn("turn-transition-banner", {
+                "is-local": turnPauseBanner.isLocal,
+              })}
+              style={
+                {
+                  "--turn-color":
+                    colorMeta[turnPauseBanner.color]?.primary || "#facc15",
+                  "--turn-glow":
+                    colorMeta[turnPauseBanner.color]?.glow ||
+                    "rgba(250, 204, 21, 0.55)",
+                  "--alert-duration": `${TURN_TRANSITION_MS}ms`,
+                } as React.CSSProperties
+              }
+              role="status"
+              aria-live="polite"
+            >
+              <span className="turn-transition-banner__crest" aria-hidden="true">
+                <span
+                  className="turn-transition-banner__dot"
+                  style={{
+                    background:
+                      colorMeta[turnPauseBanner.color]?.primary || "#facc15",
+                  }}
+                />
+              </span>
+              <span className="turn-transition-banner__content">
+                {turnPauseBanner.isLocal && (
+                  <span className="turn-transition-banner__kicker">
+                    {t("⚡ SUA VEZ", "⚡ YOUR TURN")}
+                  </span>
+                )}
+                <span className="turn-transition-banner__text">
+                  {turnPauseBanner.isLocal
+                    ? t(
+                        `Vez de ${turnPauseBanner.name} — Sua vez!`,
+                        `${turnPauseBanner.name}'s Turn — Your turn!`
+                      )
+                    : t(
+                        `Vez de ${turnPauseBanner.name}`,
+                        `${turnPauseBanner.name}'s Turn`
+                      )}
+                </span>
+              </span>
+              <span className="turn-transition-banner__shimmer" aria-hidden="true" />
+              <span className="game-alert-timer" aria-hidden="true" />
+            </div>
+          )}
+
+          {robberNotice && (
+            <div
+              key={robberNotice.id}
+              className={cn(
+                "game-robber-notice",
+                `game-robber-notice--${robberNotice.tone}`
+              )}
+              style={
+                {
+                  "--alert-duration": `${ROBBER_NOTICE_DURATION_MS}ms`,
+                } as React.CSSProperties
+              }
+              role="status"
+              aria-live="polite"
+            >
+              <span className="game-robber-notice__badge" aria-hidden="true">
+                {t("🥷 LADRÃO", "🥷 ROBBER")}
+              </span>
+              <div className="game-robber-notice__body">
+                <span className="game-robber-notice__headline">
+                  {robberNotice.headline}
+                </span>
+                <span className="game-robber-notice__text">
+                  {robberNotice.detail}
+                </span>
+              </div>
+              <span className="game-alert-timer" aria-hidden="true" />
+            </div>
+          )}
+
+          {spotlightToast && (
+            <div
+              key={spotlightToast.id}
+              className={cn(
+                "action-spotlight-toast",
+                `action-spotlight-toast--${spotlightToast.category}`,
+                { "action-spotlight-toast--high": spotlightToast.highPriority }
+              )}
+              style={
+                {
+                  "--toast-color":
+                    colorMeta[spotlightToast.color]?.primary || "#facc15",
+                  "--toast-glow":
+                    colorMeta[spotlightToast.color]?.glow ||
+                    "rgba(250, 204, 21, 0.35)",
+                  "--alert-duration": `${spotlightToast.durationMs}ms`,
+                } as React.CSSProperties
+              }
+              role="status"
+              aria-live="polite"
+            >
+              <span
+                className="action-spotlight-toast__medallion"
+                aria-hidden="true"
+              >
+                <span className="action-spotlight-toast__icon">
+                  {spotlightToast.icon}
+                </span>
+                <span
+                  className="action-spotlight-toast__dot"
+                  style={{
+                    background:
+                      colorMeta[spotlightToast.color]?.primary || "#facc15",
+                  }}
+                />
+              </span>
+              <div className="action-spotlight-toast__body">
+                <div className="action-spotlight-toast__top">
+                  {spotlightToast.badge && (
+                    <span className="action-spotlight-toast__badge">
+                      {spotlightToast.badge}
+                    </span>
+                  )}
+                  <span className="action-spotlight-toast__text">
+                    {isRollingDice &&
+                    spotlightToast.category === "roll" &&
+                    latestActionRecord?.[0][1] === "ROLL"
+                      ? t("Rolando os dados…", "Rolling the dice…")
+                      : spotlightToast.text}
+                  </span>
+                </div>
+                {spotlightToast.detail &&
+                  !(
+                    isRollingDice &&
+                    spotlightToast.category === "roll" &&
+                    latestActionRecord?.[0][1] === "ROLL"
+                  ) && (
+                    <span className="action-spotlight-toast__detail">
+                      {spotlightToast.detail}
+                    </span>
+                  )}
+              </div>
+              <span className="game-alert-timer" aria-hidden="true" />
+            </div>
+          )}
         </div>
       )}
 
@@ -2068,65 +2229,6 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
           cards={cardGainBatches[0].cards}
           onComplete={finishCardGain}
         />
-      )}
-
-      {turnPauseBanner && !introActive && (
-        <div
-          className={cn("turn-transition-banner", {
-            "is-local": turnPauseBanner.isLocal,
-          })}
-          style={
-            {
-              "--turn-color":
-                colorMeta[turnPauseBanner.color]?.primary || "#facc15",
-              "--turn-glow":
-                colorMeta[turnPauseBanner.color]?.glow ||
-                "rgba(250, 204, 21, 0.55)",
-            } as React.CSSProperties
-          }
-          role="status"
-          aria-live="polite"
-        >
-          <span className="turn-transition-banner__crest" aria-hidden="true">
-            <span
-              className="turn-transition-banner__dot"
-              style={{
-                background:
-                  colorMeta[turnPauseBanner.color]?.primary || "#facc15",
-              }}
-            />
-          </span>
-          <span className="turn-transition-banner__text">
-            {turnPauseBanner.isLocal
-              ? t(
-                  `Vez de ${turnPauseBanner.name} — Sua vez!`,
-                  `${turnPauseBanner.name}'s Turn — Your turn!`
-                )
-              : t(
-                  `Vez de ${turnPauseBanner.name}`,
-                  `${turnPauseBanner.name}'s Turn`
-                )}
-          </span>
-          <span className="turn-transition-banner__shimmer" aria-hidden="true" />
-        </div>
-      )}
-
-      {robberNotice && (
-        <div
-          className={cn(
-            "game-robber-notice",
-            `game-robber-notice--${robberNotice.tone}`
-          )}
-          role="status"
-          aria-live="polite"
-        >
-          <span className="game-robber-notice__badge" aria-hidden="true">
-            🥷 LADRÃO
-          </span>
-          <span className="game-robber-notice__text">
-            {robberNotice.message}
-          </span>
-        </div>
       )}
 
       {robbedEvent && (
