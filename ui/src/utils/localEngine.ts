@@ -904,8 +904,6 @@ function recomputeScoresAndPlayableActions(game: StoredLocalGame) {
 
   let currentArmyOwner: Color | null = null;
   let maxArmy = 2;
-  let currentRoadOwner: Color | null = null;
-  let maxRoad = 4;
 
   for (const c of state.colors) {
     const k = pKey(state, c);
@@ -916,26 +914,34 @@ function recomputeScoresAndPlayableActions(game: StoredLocalGame) {
         maxArmy = knights;
       }
     }
-    if (ps[`${k}_HAS_ROAD`]) {
-      const len = roadLengths[c] ?? 0;
-      if (len >= 5) {
-        currentRoadOwner = c;
-        maxRoad = len;
-      }
-    }
   }
 
   for (const c of state.colors) {
     const k = pKey(state, c);
-    const roadLen = roadLengths[c] ?? 0;
-    if (roadLen > maxRoad) {
-      maxRoad = roadLen;
-      currentRoadOwner = c;
-    }
     const knights = ps[`${k}_PLAYED_KNIGHT`] ?? 0;
     if (knights > maxArmy) {
       maxArmy = knights;
       currentArmyOwner = c;
+    }
+  }
+
+  const previousRoadOwner =
+    state.colors.find((c) => Boolean(ps[`${pKey(state, c)}_HAS_ROAD`])) ?? null;
+  const maxRoadLen = Math.max(0, ...state.colors.map((c) => roadLengths[c] ?? 0));
+  let currentRoadOwner: Color | null = null;
+  if (maxRoadLen >= 5) {
+    const roadLeaders = state.colors.filter(
+      (c) => (roadLengths[c] ?? 0) === maxRoadLen
+    );
+    if (roadLeaders.length === 1) {
+      currentRoadOwner = roadLeaders[0];
+    } else if (
+      previousRoadOwner !== null &&
+      roadLeaders.includes(previousRoadOwner)
+    ) {
+      currentRoadOwner = previousRoadOwner;
+    } else {
+      currentRoadOwner = null;
     }
   }
 

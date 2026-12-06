@@ -130,19 +130,22 @@ class Board:
                     # split this components on here.
                     b_index = self._get_connected_component_index(node_id, edge_color)
                     del self.connected_components[edge_color][b_index]
-                    self.connected_components[edge_color].append(a_nodeset)
-                    self.connected_components[edge_color].append(c_nodeset)
+                    if c in a_nodeset:
+                        # Cycle was broken at node_id, but a and c remain connected.
+                        self.connected_components[edge_color].append(a_nodeset)
+                    else:
+                        self.connected_components[edge_color].append(a_nodeset)
+                        self.connected_components[edge_color].append(c_nodeset)
 
                     # Update longest road by plowed player. Compare again with all
                     self.road_lengths[edge_color] = max(
-                        *[
+                        (
                             len(longest_acyclic_path(self, component, edge_color))
                             for component in self.connected_components[edge_color]
-                        ]
+                        ),
+                        default=0,
                     )
-                    self.road_color, self.road_length = max(
-                        self.road_lengths.items(), key=lambda e: e[1]
-                    )
+                    self._recompute_longest_road_holder(previous_road_color)
                 elif len(edges) == 1:
                     # Endpoint blocked: remove node_id from opponent's component
                     b_index = self._get_connected_component_index(node_id, edge_color)
@@ -188,6 +191,30 @@ class Board:
         for i, component in enumerate(self.connected_components[color]):
             if node_id in component:
                 return i
+
+    def _recompute_longest_road_holder(self, previous_road_color):
+        max_length = max(self.road_lengths.values(), default=0)
+        if max_length < 5:
+            self.road_color = None
+            self.road_length = 0
+            return
+
+        leaders = [
+            road_color
+            for road_color, length in self.road_lengths.items()
+            if length == max_length
+        ]
+        if len(leaders) == 1:
+            self.road_color = leaders[0]
+            self.road_length = max_length
+        elif previous_road_color in leaders:
+            self.road_color = previous_road_color
+            self.road_length = max_length
+        else:
+            # Official Catan rule: when a cut leaves multiple non-holders tied at >= 5,
+            # Longest Road is set aside until someone holds a unique longest road.
+            self.road_color = None
+            self.road_length = max_length
 
     def build_road(self, color, edge):
         buildable = self.buildable_edges(color)
