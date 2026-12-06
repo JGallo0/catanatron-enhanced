@@ -1438,6 +1438,107 @@ def ensure_schema_columns(engine) -> None:
             if added_award_cols and "games" in tables:
                 _backfill_match_participant_awards(conn)
 
+    if {"matches", "match_participants", "games"}.issubset(tables):
+        with engine.begin() as conn:
+            _backfill_taken_over_match_participants(conn)
+
+
+def _backfill_taken_over_match_participants(conn) -> None:
+    """Credit historical taken-over human seats back to their original user/guest identity."""
+    try:
+        rows = conn.execute(
+            text(
+                "SELECT p.id, p.game_id, p.color, p.is_winner, g.seat_metadata_json "
+                "FROM match_participants p "
+                "JOIN games g ON g.uuid = p.game_id "
+                "WHERE p.seat_kind = 'BOT' "
+                "  AND p.username IS NULL "
+                "  AND g.seat_metadata_json LIKE '%taken_over_by_bot%'"
+            )
+        ).fetchall()
+    except Exception:
+        return
+
+    if not rows:
+        return
+
+    for part_id, game_id, color, is_winner, seat_meta_raw in rows:
+        try:
+            seat_meta = json.loads(seat_meta_raw or "{}")
+            if not isinstance(seat_meta, dict):
+                continue
+            meta = seat_meta.get(color)
+            if not isinstance(meta, dict) or not meta.get("taken_over_by_bot"):
+                continue
+
+            orig_kind = str(
+                meta.get("original_seat_kind")
+                or ("USER" if meta.get("original_username") else "GUEST")
+            )
+            if orig_kind == "BOT":
+                continue
+
+            orig_uname = (
+                meta.get("original_username") if orig_kind == "USER" else None
+            )
+            if orig_uname:
+                existing_same_user = conn.execute(
+                    text(
+                        "SELECT 1 FROM match_participants "
+                        "WHERE game_id = :gid AND username = :uname AND id != :pid"
+                    ),
+                    {"gid": game_id, "uname": orig_uname, "pid": part_id},
+                ).fetchone()
+                if existing_same_user is not None:
+                    orig_uname = None
+                    orig_kind = "GUEST"
+
+            orig_name = str(
+                meta.get("original_display_name")
+                or meta.get("display_name")
+                or COLOR_LABELS_PT.get(color, color)
+            )
+            if orig_name.endswith(" (Bot)"):
+                orig_name = orig_name[:-6]
+            orig_name = (orig_name or "Explorador da Ilha")[:64]
+            orig_key = str(meta.get("original_player_key") or "HUMAN")[:32]
+
+            conn.execute(
+                text(
+                    "UPDATE match_participants "
+                    "SET seat_kind = :seat_kind, "
+                    "    username = :username, "
+                    "    player_key = :player_key, "
+                    "    display_name = :display_name "
+                    "WHERE id = :part_id"
+                ),
+                {
+                    "seat_kind": orig_kind,
+                    "username": orig_uname,
+                    "player_key": orig_key,
+                    "display_name": orig_name,
+                    "part_id": part_id,
+                },
+            )
+            if bool(is_winner):
+                conn.execute(
+                    text(
+                        "UPDATE matches "
+                        "SET winner_name = :winner_name, "
+                        "    winner_username = :winner_username, "
+                        "    winner_is_bot = :winner_is_bot "
+                        "WHERE game_id = :game_id"
+                    ),
+                    {
+                        "winner_name": orig_name,
+                        "winner_username": orig_uname,
+                        "winner_is_bot": False,
+                        "game_id": game_id,
+                    },
+                )
+        except Exception:
+            continue
+
 
 def _backfill_match_participant_awards(conn) -> None:
     """Best-effort backfill of longest road / largest army on historical matches from stored games."""
@@ -1991,18 +2092,24 @@ def record_completed_match(game: Game, session_param=None) -> StoredMatch | None
         c = player.color.value
         meta = seat_meta.get(c, {})
         is_taken_over = bool(meta.get("taken_over_by_bot"))
-        is_bot_seat = bool(player.is_bot or is_taken_over)
-        key = (
-            meta.get("player_key")
-            or getattr(player, "registry_key", None)
-            or ("HUMAN" if not is_bot_seat else "BOT")
-        )
-        seat_kind = (
-            "BOT"
-            if is_taken_over
-            else (meta.get("seat_kind") or ("BOT" if is_bot_seat else "GUEST"))
-        )
-        uname = meta.get("username") if seat_kind == "USER" else None
+        if is_taken_over:
+            orig_seat_kind = str(
+                meta.get("original_seat_kind")
+                or ("USER" if meta.get("original_username") else "GUEST")
+            )
+            is_bot_seat = orig_seat_kind == "BOT"
+            key = str(meta.get("original_player_key") or "HUMAN")
+            seat_kind = orig_seat_kind
+            uname = meta.get("original_username") if seat_kind == "USER" else None
+        else:
+            is_bot_seat = bool(player.is_bot)
+            key = (
+                meta.get("player_key")
+                or getattr(player, "registry_key", None)
+                or ("HUMAN" if not is_bot_seat else "BOT")
+            )
+            seat_kind = meta.get("seat_kind") or ("BOT" if is_bot_seat else "GUEST")
+            uname = meta.get("username") if seat_kind == "USER" else None
         if uname and uname in seen_usernames:
             # Garante no máximo uma atribuição por usuário na mesma partida
             uname = None
@@ -2013,20 +2120,21 @@ def record_completed_match(game: Game, session_param=None) -> StoredMatch | None
             human_count += 1
 
         if is_bot_seat:
-            if is_taken_over:
-                orig_label = str(
-                    meta.get("original_display_name") or COLOR_LABELS_PT.get(c, c)
-                )
-                if orig_label.endswith(" (Bot)"):
-                    orig_label = orig_label[:-6]
-                dname = str(meta.get("display_name") or f"{orig_label[:42]} (Bot)")
+            candidate_name = meta.get("display_name")
+            if candidate_name in OFFICIAL_BOT_NAMES:
+                dname = candidate_name
             else:
-                candidate_name = meta.get("display_name")
-                if candidate_name in OFFICIAL_BOT_NAMES:
-                    dname = candidate_name
-                else:
-                    dname = pick_bot_names(1, exclude=used_bot_names)[0]
-                    used_bot_names.add(dname)
+                dname = pick_bot_names(1, exclude=used_bot_names)[0]
+                used_bot_names.add(dname)
+        elif is_taken_over:
+            orig_label = str(
+                meta.get("original_display_name")
+                or meta.get("display_name")
+                or COLOR_LABELS_PT.get(c, c)
+            )
+            if orig_label.endswith(" (Bot)"):
+                orig_label = orig_label[:-6]
+            dname = orig_label or "Explorador da Ilha"
         else:
             dname = meta.get("display_name") or "Explorador da Ilha"
         vps = int(get_actual_victory_points(game.state, player.color))

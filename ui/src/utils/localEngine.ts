@@ -1930,12 +1930,18 @@ function applyActionToGame(game: StoredLocalGame, action: GameAction) {
       const isWinner = c === winnerColor;
       const isTakenOver = Boolean(m?.taken_over_by_bot);
       if (isTakenOver) {
+        const origKind: "USER" | "GUEST" | "BOT" =
+          m?.original_seat_kind || (m?.original_username ? "USER" : "GUEST");
+        const rawName = String(
+          m?.original_display_name || m?.display_name || state.seat_names?.[c] || c
+        );
+        const cleanName = rawName.endsWith(" (Bot)") ? rawName.slice(0, -6) : rawName;
         return {
           color: c,
-          seat_kind: "BOT",
-          username: null,
-          player_key: "CATANATRON",
-          display_name: m?.display_name ?? state.seat_names?.[c] ?? c,
+          seat_kind: origKind,
+          username: origKind === "USER" ? m?.original_username ?? null : null,
+          player_key: m?.original_player_key || "HUMAN",
+          display_name: cleanName || c,
           victory_points: vps,
           is_winner: isWinner,
           has_longest_road: hasLongestRoad,
