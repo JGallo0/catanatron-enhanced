@@ -41,15 +41,18 @@ import {
   localGetState,
   localGetUserRankAndStats,
   localJoinRoom,
+  localLeaveResumeRoom,
   localLeaveRoom,
   localListActiveRooms,
   localLoginOrRegister,
   localLoginUser,
+  localPauseGame,
   localPostAction,
   localPostGameMessage,
   localReclaimGame,
   localRegisterUser,
   localRemoveRoomCache,
+  localResumeRoomGame,
   localStartRoomGame,
   localUpdateProfile,
   localUpdateRoom,
@@ -1005,6 +1008,65 @@ export async function startRoomGame(
   return localStartRoomGame(cleanCode, resolvedTok);
 }
 
+export async function resumeRoomGame(
+  roomCode: string,
+  token?: string | null
+): Promise<{ game_id: string; room: RoomState }> {
+  const cleanCode = roomCode.trim().toUpperCase();
+  const resolvedTok =
+    token ?? getStoredRoomToken(cleanCode) ?? getSavedAccount()?.auth_token ?? undefined;
+  try {
+    const response = await axios.post(
+      `${API_URL}/api/rooms/${cleanCode}/resume`,
+      { token: resolvedTok },
+      {
+        headers: {
+          ...authHeaders(),
+          ...(resolvedTok ? { "X-Seat-Token": resolvedTok } : {}),
+        },
+      }
+    );
+    if (
+      response.data &&
+      typeof response.data === "object" &&
+      typeof response.data.game_id === "string"
+    ) {
+      return response.data;
+    }
+  } catch (err: any) {
+    if (isAuthoritativeHttpError(err)) {
+      if (err.response.status === 404 || err.response.status === 410) {
+        localRemoveRoomCache(cleanCode, { markClosed: true });
+      }
+      throw err;
+    }
+  }
+  return localResumeRoomGame(cleanCode, resolvedTok);
+}
+
+export async function leaveResumeRoom(
+  roomCode: string,
+  token?: string | null
+): Promise<void> {
+  const cleanCode = roomCode.trim().toUpperCase();
+  const resolvedTok =
+    token ?? getStoredRoomToken(cleanCode) ?? getSavedAccount()?.auth_token ?? undefined;
+  try {
+    await axios.post(
+      `${API_URL}/api/rooms/${cleanCode}/leave-resume`,
+      { token: resolvedTok },
+      {
+        headers: {
+          ...authHeaders(),
+          ...(resolvedTok ? { "X-Seat-Token": resolvedTok } : {}),
+        },
+      }
+    );
+  } catch {
+    localLeaveResumeRoom(cleanCode, resolvedTok);
+  }
+}
+
 export async function closeRoom(
   roomCode: string,
   token?: string | null
@@ -1167,6 +1229,7 @@ function viewParams() {
 export type PollStateOptions = {
   sinceIndex?: number;
   takenOverColors?: Color[];
+  isPaused?: boolean;
 };
 
 export async function getState(
@@ -1192,7 +1255,10 @@ export async function getState(
     ) {
       const currTaken = [...(local.taken_over_colors || [])].sort().join(",");
       const reqTaken = [...(pollOptions.takenOverColors || [])].sort().join(",");
-      if (currTaken === reqTaken) {
+      const pausedMatches =
+        pollOptions.isPaused === undefined ||
+        Boolean(local.is_paused) === Boolean(pollOptions.isPaused);
+      if (currTaken === reqTaken && pausedMatches) {
         return null;
       }
     }
@@ -1209,6 +1275,9 @@ export async function getState(
       }
       if (pollOptions?.takenOverColors !== undefined) {
         params.taken = [...pollOptions.takenOverColors].sort().join(",");
+      }
+      if (pollOptions?.isPaused !== undefined) {
+        params.paused = pollOptions.isPaused ? "1" : "0";
       }
     }
     const response = await axios.get(
@@ -1290,6 +1359,7 @@ export async function sendGameHeartbeat(
   bot_colors: Color[];
   taken_over_colors: Color[];
   my_seat_taken_over: boolean;
+  is_paused?: boolean;
 }> {
   if (gameId.startsWith("local-")) {
     return localGameHeartbeat(gameId, color);
@@ -1311,7 +1381,38 @@ export async function sendGameHeartbeat(
     bot_colors: [],
     taken_over_colors: [],
     my_seat_taken_over: false,
+    is_paused: false,
   };
+}
+
+export async function pauseGame(
+  gameId: string,
+  color?: Color | null
+): Promise<{
+  ok: boolean;
+  room_code: string;
+  game_id: string;
+  state: GameState;
+  room: RoomState;
+}> {
+  if (gameId.startsWith("local-")) {
+    return localPauseGame(gameId, color);
+  }
+  const response = await axios.post<{
+    ok: boolean;
+    room_code: string;
+    game_id: string;
+    state: GameState;
+    room: RoomState;
+  }>(
+    `${API_URL}/api/games/${gameId}/pause`,
+    { color: color ?? undefined },
+    { params: viewParams(), headers: presenceHeaders(gameId) }
+  );
+  if (response.data?.room_code) {
+    saveGameRoomCode(gameId, response.data.room_code);
+  }
+  return response.data;
 }
 
 export async function abandonGame(

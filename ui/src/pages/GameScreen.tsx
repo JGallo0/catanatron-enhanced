@@ -53,6 +53,7 @@ import {
   getGameMessages,
   getSavedAccount,
   getState,
+  pauseGame,
   postAction,
   reclaimGame,
   sendGameHeartbeat,
@@ -222,6 +223,9 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
   const gameSpeedRef = useRef<GameSpeed>(localGameSpeed);
 
   const [abandonConfirmOpen, setAbandonConfirmOpen] = useState(false);
+  const [pauseConfirmOpen, setPauseConfirmOpen] = useState(false);
+  const [isPausing, setIsPausing] = useState(false);
+  const [pauseError, setPauseError] = useState<string | null>(null);
   const [almanacOpen, setAlmanacOpen] = useState(false);
   const [isAbandoning, setIsAbandoning] = useState(false);
   const [isReclaiming, setIsReclaiming] = useState(false);
@@ -666,6 +670,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
         );
         const isBotCoordinator = electBotCoordinator(gs, mySeatColor);
         return (
+          Boolean(gs.is_paused) ||
           (isBotTurn && !isBotCoordinator) ||
           isAnotherHumanTurn ||
           isTradeResolving ||
@@ -688,6 +693,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
       const hidden =
         typeof document !== "undefined" && document.visibilityState === "hidden";
       if (!current) return hidden ? 1500 : 300;
+      if (current.is_paused) return hidden ? 2500 : 1500;
       return getMultiplayerPollIntervalMs(
         current,
         mySeatColor,
@@ -714,6 +720,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
         const latest = await getState(gameId, "latest", {
           sinceIndex: current.state_index,
           takenOverColors: current.taken_over_colors,
+          isPaused: Boolean(current.is_paused),
         });
         if (cancelled) return;
         const freshCurrent = gsRef.current ?? current;
@@ -725,10 +732,13 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
           const currTaken = (freshCurrent.taken_over_colors || []).join(",");
           const latestBots = (latest.bot_colors || []).join(",");
           const latestTaken = (latest.taken_over_colors || []).join(",");
+          const pausedChanged =
+            Boolean(latest.is_paused) !== Boolean(freshCurrent.is_paused);
           if (
             latest.state_index !== freshCurrent.state_index ||
             latestBots !== currBots ||
-            latestTaken !== currTaken
+            latestTaken !== currTaken ||
+            pausedChanged
           ) {
             dispatch({ type: ACTIONS.SET_GAME_STATE, data: latest });
             if (
@@ -850,10 +860,14 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
         if (!res?.ok) return;
         const nextBotsKey = (res.bot_colors || []).join(",");
         const nextTakenKey = (res.taken_over_colors || []).join(",");
+        const pausedChanged =
+          res.is_paused !== undefined &&
+          Boolean(res.is_paused) !== Boolean(gsRef.current?.is_paused);
         if (
           nextBotsKey !== botColorsKeyRef.current ||
           nextTakenKey !== takenOverKeyRef.current ||
-          res.my_seat_taken_over !== isMySeatTakenOverRef.current
+          res.my_seat_taken_over !== isMySeatTakenOverRef.current ||
+          pausedChanged
         ) {
           const latest = await getState(gameId, "latest");
           dispatch({ type: ACTIONS.SET_GAME_STATE, data: latest });
@@ -1417,6 +1431,27 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
     }
   };
 
+  const handleConfirmPause = async () => {
+    if (!gameId || !mySeatColor || isPausing) return;
+    setIsPausing(true);
+    setPauseError(null);
+    try {
+      const res = await pauseGame(gameId, mySeatColor);
+      setPauseConfirmOpen(false);
+      if (res?.state) {
+        dispatch({ type: ACTIONS.SET_GAME_STATE, data: res.state });
+      }
+    } catch (err: any) {
+      setPauseError(
+        err?.response?.data?.description ||
+          err?.message ||
+          t("Não foi possível salvar a partida.", "Could not save the match.")
+      );
+    } finally {
+      setIsPausing(false);
+    }
+  };
+
   const isTurnPauseActive = Boolean(turnPauseBanner);
 
   // Coordinated ?bot_only=1 pacing loop
@@ -1426,6 +1461,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
       replayMode ||
       !gameId ||
       gs.winning_color ||
+      gs.is_paused ||
       introActive ||
       isTurnPauseActive || isRollingDice || cardGainBatches.length > 0
     ) {
@@ -1646,6 +1682,33 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
             {isMultiplayerGame &&
               !replayMode &&
               !gs.winning_color &&
+              !gs.is_paused &&
+              gs.room_code &&
+              mySeatColor && (
+                <button
+                  type="button"
+                  className="game-top-hud__save-btn"
+                  data-testid="game-save-pause-btn"
+                  onClick={() => {
+                    setPauseError(null);
+                    setPauseConfirmOpen(true);
+                  }}
+                  title={t(
+                    "Salvar e pausar a partida para continuar depois com todos os jogadores",
+                    "Save and pause the match to continue later with all players"
+                  )}
+                  aria-label={t("Salvar e Pausar", "Save & Pause")}
+                >
+                  💾{" "}
+                  <span className="hud-btn-label">
+                    {t("Salvar", "Save")}
+                  </span>
+                </button>
+              )}
+            {isMultiplayerGame &&
+              !replayMode &&
+              !gs.winning_color &&
+              !gs.is_paused &&
               mySeatColor &&
               !isMySeatTakenOver && (
                 <button
@@ -2203,6 +2266,110 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
         open={almanacOpen}
         onClose={() => setAlmanacOpen(false)}
       />
+
+      {Boolean(gs.is_paused) && !gs.winning_color && !replayMode && (
+        <div
+          className="game-paused-overlay"
+          data-testid="game-paused-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("Partida Salva e Pausada", "Match Saved and Paused")}
+        >
+          <div className="game-paused-overlay__card">
+            <div className="game-paused-overlay__icon" aria-hidden="true">
+              💾
+            </div>
+            <h2 className="game-paused-overlay__title">
+              {t("Partida Salva e Pausada", "Match Saved & Paused")}
+            </h2>
+            <p className="game-paused-overlay__subtitle">
+              {gs.paused_by
+                ? t(
+                    `Salva por ${gs.paused_by} no turno ${gs.num_turns ?? 0}.`,
+                    `Saved by ${gs.paused_by} on turn ${gs.num_turns ?? 0}.`
+                  )
+                : t(
+                    `Partida salva com segurança no turno ${gs.num_turns ?? 0}.`,
+                    `Match safely saved on turn ${gs.num_turns ?? 0}.`
+                  )}
+            </p>
+            <p className="game-paused-overlay__note">
+              {t(
+                "O tabuleiro está congelado e nenhum jogador será substituído por Bot. Quando todos os jogadores humanos estiverem prontos para voltar, entrem juntos na Sala de Retomada para continuar exatamente de onde pararam.",
+                "The board is frozen and no player will be replaced by a Bot. When all human players are ready to return, join the Resume Room together to continue right where you left off."
+              )}
+            </p>
+            <div className="game-paused-overlay__actions">
+              {gs.room_code && (
+                <button
+                  type="button"
+                  className="game-paused-overlay__btn game-paused-overlay__btn--primary"
+                  onClick={() => navigate(`/rooms/${gs.room_code}`)}
+                >
+                  🚪 {t("Ir para Sala de Retomada", "Go to Resume Room")}
+                </button>
+              )}
+              <button
+                type="button"
+                className="game-paused-overlay__btn game-paused-overlay__btn--secondary"
+                onClick={() => navigate("/")}
+              >
+                🏠 {t("Voltar ao Lobby", "Return to Lobby")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <Dialog
+        open={pauseConfirmOpen}
+        onClose={() => !isPausing && setPauseConfirmOpen(false)}
+        maxWidth="xs"
+        fullWidth
+        PaperProps={{ className: "catan-modal-paper" }}
+      >
+        <DialogTitle className="catan-modal-title">
+          {t("💾 Salvar e Pausar Partida", "💾 Save & Pause Match")}
+        </DialogTitle>
+        <DialogContent className="catan-modal-content">
+          <p style={{ margin: 0, color: "#cbd5e1", lineHeight: 1.5 }}>
+            {t(
+              "Deseja salvar e pausar esta partida agora? O tabuleiro será congelado para todos os jogadores, os bots não jogarão e ninguém será substituído por IA. Vocês poderão continuar exatamente de onde pararam assim que todos os jogadores humanos entrarem novamente na sala.",
+              "Do you want to save and pause this match now? The board will freeze for all players, bots will not play, and no one will be replaced by AI. You can continue right where you left off once all human players rejoin the room."
+            )}
+          </p>
+          {pauseError && (
+            <p style={{ margin: "10px 0 0", color: "#fca5a5", fontWeight: 700 }}>
+              {pauseError}
+            </p>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2, gap: 1 }}>
+          <Button
+            onClick={() => setPauseConfirmOpen(false)}
+            disabled={isPausing}
+            sx={{ color: "#cbd5e1", textTransform: "none" }}
+          >
+            {t("Cancelar", "Cancel")}
+          </Button>
+          <Button
+            variant="contained"
+            color="primary"
+            onClick={handleConfirmPause}
+            disabled={isPausing}
+            data-testid="confirm-save-pause-btn"
+            sx={{
+              textTransform: "none",
+              fontWeight: 800,
+              background: "linear-gradient(135deg, #38bdf8 0%, #2563eb 100%)",
+            }}
+          >
+            {isPausing
+              ? t("Salvando...", "Saving...")
+              : t("Confirmar e Salvar", "Confirm & Save")}
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       <Dialog
         open={abandonConfirmOpen}

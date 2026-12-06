@@ -20,6 +20,7 @@ from catanatron.web.models import (
     LEGACY_OPEN_SEAT_NAMES,
     OFFICIAL_BOT_NAMES,
     OPEN_SEAT_NAME,
+    RESUME_PRESENCE_TTL_SECONDS,
     SEAT_COLORS,
     LockedAvatarItemsError,
     StoredGame,
@@ -29,11 +30,13 @@ from catanatron.web.models import (
     authenticate_user,
     authorize_seat_caller,
     build_seat_metadata_for_game,
+    clear_resume_presence,
     close_room,
     create_game_message,
     create_room,
     db,
     filter_unlocked_avatar_config,
+    get_game_pause_info,
     get_game_state,
     get_leaderboard,
     get_leaderboard_bundle,
@@ -41,6 +44,7 @@ from catanatron.web.models import (
     get_room_by_game_id,
     get_user_stats,
     init_presence_metadata,
+    is_game_paused,
     is_multiplayer_game,
     leave_room,
     list_active_rooms,
@@ -50,6 +54,7 @@ from catanatron.web.models import (
     maybe_promote_disconnected_seats,
     normalize_bot_difficulty,
     normalize_bot_speed,
+    pause_game,
     pick_bot_names,
     prescan_requested_bot_names,
     promote_seat_to_bot,
@@ -57,10 +62,12 @@ from catanatron.web.models import (
     record_completed_match,
     register_user,
     resolve_user_from_token,
+    resume_room_game,
     revoke_session_token,
     sanitize_avatar_config,
     serialize_room,
     serialize_user,
+    touch_resume_presence,
     touch_seat_heartbeat,
     update_user_profile,
     upsert_game_state,
@@ -125,6 +132,14 @@ def _enrich_view_with_seats(game: Game, view: dict) -> dict:
             except Exception:
                 room_cfg = {}
             view["bot_speed"] = normalize_bot_speed(room_cfg.get("bot_speed")) or "normal"
+            is_paused = room.status == "PAUSED"
+            view["is_paused"] = is_paused
+            if is_paused:
+                view["paused_by"] = room_cfg.get("saved_by_name")
+                view["paused_at"] = room_cfg.get("saved_at")
+            else:
+                view["paused_by"] = None
+                view["paused_at"] = None
 
         if seat_meta:
             usernames = list(
@@ -643,6 +658,10 @@ def get_room_endpoint(room_code: str):
         abort(404, description="Sala não encontrada")
     auth_user = resolve_user_from_token(_extract_auth_token())
     caller_tokens = _extract_caller_room_tokens(room_code)
+    if room.status == "PAUSED":
+        touch_resume_presence(
+            room, caller_tokens=caller_tokens, auth_user=auth_user
+        )
     return jsonify(
         serialize_room(
             room,
@@ -731,6 +750,71 @@ def join_room_endpoint(room_code: str):
             token = current_seat["seat_token"]
         else:
             token = uuid.uuid4().hex
+
+    if room.status == "PAUSED":
+        now_ts = int(time.time())
+        if current_seat is not None:
+            effective_token = current_seat.get("seat_token") or token
+            current_seat["seat_token"] = effective_token
+            current_seat["resume_last_seen_at"] = now_ts
+            room.seats_json = json.dumps(seats)
+            db.session.commit()
+            return jsonify(
+                {
+                    "seat_token": effective_token,
+                    "seat_color": current_seat["color"],
+                    "room": serialize_room(
+                        room,
+                        effective_token,
+                        auth_user=auth_user,
+                        caller_tokens=caller_tokens,
+                    ),
+                }
+            )
+        if preferred_color:
+            target = next((s for s in seats if s["color"] == preferred_color), None)
+            if target is None:
+                abort(400, description="Cor inválida")
+            last_seen = int(target.get("resume_last_seen_at") or 0)
+            is_currently_present = (
+                last_seen > 0 and (now_ts - last_seen) <= RESUME_PRESENCE_TTL_SECONDS
+            )
+            if (
+                target["player_key"] == "HUMAN"
+                and (target.get("seat_kind") or "GUEST") == "GUEST"
+                and not is_currently_present
+            ):
+                effective_token = uuid.uuid4().hex
+                target["seat_token"] = effective_token
+                target["resume_last_seen_at"] = now_ts
+                room.seats_json = json.dumps(seats)
+                # Keep game seat metadata token in sync so the guest can play/pause/heartbeat
+                if room.game_id:
+                    stored_game = db.session.get(StoredGame, room.game_id)
+                    if stored_game is not None:
+                        smeta = load_game_seat_metadata(stored_game)
+                        if target["color"] in smeta:
+                            smeta[target["color"]]["seat_token"] = effective_token
+                            stored_game.seat_metadata_json = json.dumps(smeta)
+                db.session.commit()
+                return jsonify(
+                    {
+                        "seat_token": effective_token,
+                        "seat_color": target["color"],
+                        "room": serialize_room(
+                            room,
+                            effective_token,
+                            auth_user=auth_user,
+                            caller_tokens=caller_tokens,
+                        ),
+                    }
+                )
+        abort(
+            403,
+            description=(
+                "Esta partida está pausada. Entre com a conta original ou reassuma um assento de convidado desconectado."
+            ),
+        )
 
     if preferred_color:
         target = next((s for s in seats if s["color"] == preferred_color), None)
@@ -998,6 +1082,26 @@ def start_room_endpoint(room_code: str):
     token = body.get("token") or request.args.get("token")
 
     if room.game_id:
+        if room.status == "PAUSED":
+            effective_tokens = list(caller_tokens)
+            if token:
+                effective_tokens.append(str(token))
+            resumed_room, resumed_game_id = resume_room_game(
+                room,
+                caller_tokens=effective_tokens,
+                auth_user=auth_user,
+            )
+            return jsonify(
+                {
+                    "game_id": resumed_game_id,
+                    "room": serialize_room(
+                        resumed_room,
+                        token,
+                        auth_user=auth_user,
+                        caller_tokens=caller_tokens,
+                    ),
+                }
+            )
         return jsonify(
             {
                 "game_id": room.game_id,
@@ -1089,6 +1193,64 @@ def start_room_endpoint(room_code: str):
     )
 
 
+@bp.route("/rooms/<string:room_code>/resume", methods=("POST",))
+def resume_room_endpoint(room_code: str):
+    room = db.session.get(StoredRoom, room_code.upper())
+    if room is None:
+        abort(404, description="Sala não encontrada")
+
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        body = {}
+    auth_user = resolve_user_from_token(_extract_auth_token())
+    caller_tokens = _extract_caller_room_tokens(room_code)
+    token = body.get("token") or request.args.get("token")
+    effective_tokens = list(caller_tokens)
+    if token:
+        effective_tokens.append(str(token))
+
+    resumed_room, resumed_game_id = resume_room_game(
+        room,
+        caller_tokens=effective_tokens,
+        auth_user=auth_user,
+    )
+    return jsonify(
+        {
+            "game_id": resumed_game_id,
+            "room": serialize_room(
+                resumed_room,
+                token,
+                auth_user=auth_user,
+                caller_tokens=caller_tokens,
+            ),
+        }
+    )
+
+
+@bp.route("/rooms/<string:room_code>/leave-resume", methods=("POST",))
+def leave_resume_room_endpoint(room_code: str):
+    room = db.session.get(StoredRoom, room_code.upper())
+    if room is None:
+        return jsonify({"ok": True})
+    auth_user = resolve_user_from_token(_extract_auth_token())
+    caller_tokens = _extract_caller_room_tokens(room_code)
+    body = request.get_json(silent=True) or {}
+    if isinstance(body, dict) and body.get("token"):
+        caller_tokens = list(caller_tokens) + [str(body.get("token"))]
+    clear_resume_presence(room, caller_tokens=caller_tokens, auth_user=auth_user)
+    return jsonify(
+        {
+            "ok": True,
+            "room": serialize_room(
+                room,
+                caller_token=caller_tokens[0] if caller_tokens else None,
+                auth_user=auth_user,
+                caller_tokens=caller_tokens,
+            ),
+        }
+    )
+
+
 def _extract_seat_token() -> str | None:
     hdr = request.headers.get("X-Seat-Token", "").strip()
     if hdr:
@@ -1157,7 +1319,72 @@ def game_heartbeat_endpoint(game_id: str):
             "taken_over_colors": taken_over_colors,
             "my_seat_taken_over": my_seat_taken_over,
             "promoted_colors": promoted,
+            "is_paused": is_game_paused(game_id),
         }
+    )
+
+
+@bp.route("/games/<string:game_id>/pause", methods=("POST",))
+def pause_game_endpoint(game_id: str):
+    stored = db.session.get(StoredGame, game_id)
+    if stored is None:
+        abort(404, description="Partida não encontrada")
+
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        body = {}
+    preferred_color = body.get("color") or body.get("seat") or request.args.get("as")
+    auth_user = resolve_user_from_token(_extract_auth_token())
+    seat_token = _extract_seat_token()
+    seat_meta = load_game_seat_metadata(stored)
+
+    normalized_preferred = (
+        str(preferred_color).strip().upper()
+        if preferred_color is not None and str(preferred_color).strip()
+        else None
+    )
+    caller_color = authorize_seat_caller(
+        stored,
+        seat_meta,
+        preferred_color=normalized_preferred,
+        auth_user=auth_user,
+        seat_token=seat_token,
+    )
+    if caller_color is None:
+        abort(403, description="Apenas jogadores humanos desta partida podem salvar e pausar.")
+
+    meta = seat_meta.get(caller_color, {})
+    saved_by_name = str(
+        meta.get("original_display_name")
+        or meta.get("display_name")
+        or COLOR_LABELS_PT.get(caller_color, caller_color)
+    )
+    paused_room = pause_game(
+        game_id,
+        saved_by_color=caller_color,
+        saved_by_name=saved_by_name,
+    )
+    game = get_game_state(game_id)
+    perspective = _perspective(game) or caller_color
+    view = _enrich_view_with_seats(game, web_view(game, perspective))
+    caller_tokens = _extract_caller_room_tokens(paused_room.room_code)
+    return Response(
+        response=json.dumps(
+            {
+                "ok": True,
+                "room_code": paused_room.room_code,
+                "game_id": game_id,
+                "state": view,
+                "room": serialize_room(
+                    paused_room,
+                    caller_token=seat_token,
+                    auth_user=auth_user,
+                    caller_tokens=caller_tokens,
+                ),
+            }
+        ),
+        status=200,
+        mimetype="application/json",
     )
 
 
@@ -1271,7 +1498,11 @@ def get_game_endpoint(game_id, state_index):
                             )
                         )
                         taken_matches = current_taken == req_taken
-                    if taken_matches:
+                    req_paused = request.args.get("paused")
+                    paused_matches = True
+                    if req_paused is not None:
+                        paused_matches = ("1" if is_game_paused(game_id) else "0") == req_paused
+                    if taken_matches and paused_matches:
                         return Response(
                             response=json.dumps(
                                 {
@@ -1301,6 +1532,12 @@ def post_action_endpoint(game_id):
     parsed_json = request.get_json(silent=True)
     body_is_empty = (not request.data) or parsed_json is None or parsed_json == {}
     bot_only = request.args.get("bot_only") == "1"
+
+    if is_game_paused(game_id):
+        abort(
+            409,
+            description="Partida pausada e salva. Retome pela sala antes de jogar.",
+        )
 
     if not body_is_empty and isinstance(parsed_json, list) and len(parsed_json) >= 2:
         stored = db.session.get(StoredGame, game_id)

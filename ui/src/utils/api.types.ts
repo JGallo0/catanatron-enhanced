@@ -321,6 +321,16 @@ export type RoomSeat = {
   seat_kind?: "USER" | "GUEST" | "BOT";
   username?: string | null;
   avatar_config?: Partial<AvatarConfig> | null;
+  resume_present?: boolean;
+  victory_points?: number;
+};
+
+export type RoomSavedInfo = {
+  saved_at?: number | null;
+  saved_by_name?: string | null;
+  saved_by_color?: Color | null;
+  num_turns?: number;
+  vps_by_color?: Partial<Record<Color, number>>;
 };
 
 export type BotDifficulty = "easy" | "medium" | "hard";
@@ -329,10 +339,12 @@ export type DiceMode = "random" | "balanced";
 
 export type RoomState = {
   room_code: string;
-  status: "WAITING" | "IN_PROGRESS";
+  status: "WAITING" | "IN_PROGRESS" | "PAUSED";
   game_id: string | null;
   is_host: boolean;
   my_color: Color | null;
+  all_humans_present?: boolean;
+  saved_info?: RoomSavedInfo;
   config: {
     map_template: "BASE" | "MINI" | "TOURNAMENT";
     vps_to_win: number;
@@ -383,6 +395,9 @@ export type GameState = {
   bot_speed?: BotSpeed;
   taken_over_colors?: Color[];
   seat_takeover?: Partial<Record<Color, SeatTakeoverInfo>>;
+  is_paused?: boolean;
+  paused_by?: string | null;
+  paused_at?: number | null;
 
   // Also present, from the state document itself.
   schema_version: number;

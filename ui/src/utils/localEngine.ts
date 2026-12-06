@@ -4788,6 +4788,105 @@ export function localStartRoomGame(
   };
 }
 
+export function localPauseGame(
+  gameId: string,
+  color?: Color | null
+): { ok: true; room_code: string; game_id: string; state: GameState; room: RoomState } {
+  const games = loadGamesMap();
+  const game = games[gameId];
+  if (!game) {
+    throw makeRoomHttpError(404, "Partida não encontrada.");
+  }
+  const rooms = loadRoomsMap();
+  const roomCode = game.state.room_code?.toUpperCase() || "";
+  const stored = roomCode ? rooms[roomCode] : undefined;
+  if (!stored) {
+    throw makeRoomHttpError(400, "Apenas partidas de sala podem ser pausadas.");
+  }
+
+  const nowTs = Math.floor(Date.now() / 1000);
+  const ps = game.state.player_state || {};
+  const vpsByColor: Partial<Record<Color, number>> = {};
+  for (const c of game.state.colors) {
+    const k = pKey(game.state, c);
+    vpsByColor[c] = Number(
+      ps[`${k}_ACTUAL_VICTORY_POINTS`] ?? ps[`${k}_VICTORY_POINTS`] ?? 0
+    );
+  }
+  const saverColor = color ?? game.state.current_color;
+  const saverName =
+    game.state.seat_names?.[saverColor] ||
+    PLAYER_COLOR_META[saverColor]?.label ||
+    "Jogador";
+
+  game.state.is_paused = true;
+  game.state.paused_by = saverName;
+  game.state.paused_at = nowTs;
+  saveGamesMap(games);
+
+  stored.status = "PAUSED";
+  stored.saved_info = {
+    saved_at: nowTs,
+    saved_by_name: saverName,
+    saved_by_color: saverColor,
+    num_turns: game.state.num_turns ?? 0,
+    vps_by_color: vpsByColor,
+  };
+  stored.all_humans_present = true;
+  stored.seats = stored.seats.map((s) => ({
+    ...s,
+    resume_present: true,
+    victory_points: vpsByColor[s.color] ?? 0,
+  }));
+  saveRoomsMap(rooms);
+
+  return {
+    ok: true,
+    room_code: roomCode,
+    game_id: gameId,
+    state: game.state,
+    room: localGetRoom(roomCode),
+  };
+}
+
+export function localResumeRoomGame(
+  roomCode: string,
+  token?: string | null
+): { game_id: string; room: RoomState } {
+  const code = roomCode.trim().toUpperCase();
+  const rooms = loadRoomsMap();
+  const stored = rooms[code];
+  if (!stored || !stored.game_id) {
+    throw makeRoomHttpError(404, "Sala salva não encontrada.");
+  }
+  stored.status = "IN_PROGRESS";
+  saveRoomsMap(rooms);
+
+  const games = loadGamesMap();
+  const game = games[stored.game_id];
+  if (game) {
+    game.state.is_paused = false;
+    game.state.paused_by = null;
+    game.state.paused_at = null;
+    saveGamesMap(games);
+  }
+  return {
+    game_id: stored.game_id,
+    room: localGetRoom(code, token),
+  };
+}
+
+export function localLeaveResumeRoom(
+  roomCode: string,
+  token?: string | null
+): { ok: true; room?: RoomState } {
+  try {
+    return { ok: true, room: localGetRoom(roomCode, token) };
+  } catch {
+    return { ok: true };
+  }
+}
+
 export function localListActiveRooms(token?: string | null): RoomState[] {
   const rooms = loadRoomsMap();
   const games = loadGamesMap();
