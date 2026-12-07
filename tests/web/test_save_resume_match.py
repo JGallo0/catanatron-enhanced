@@ -363,8 +363,16 @@ def test_nwl2zd_longest_road_recovery_replays_and_pauses_room(client):
         assert match_before is not None
         assert match_before.winning_color == "BLUE"
 
-        # Run startup recovery!
-        ensure_schema_columns(db.engine)
+        # Run startup recovery even with an empty REGISTRY (exact Vercel cold-start order
+        # where ensure_schema_columns runs before api.py registers HUMAN/CATANATRON)!
+        from catanatron.registry import REGISTRY
+
+        saved_registry = dict(REGISTRY)
+        REGISTRY.clear()
+        try:
+            ensure_schema_columns(db.engine)
+        finally:
+            REGISTRY.update(saved_registry)
         db.session.expire_all()
 
         # 1. Premature match & participants deleted from ranking
