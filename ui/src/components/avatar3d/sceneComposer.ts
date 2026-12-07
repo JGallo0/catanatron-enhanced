@@ -1466,7 +1466,15 @@ export function getResolvedModelAssignments(
     if (typeof id !== "string" || !id) continue;
     const item = findAvatarCatalogItem(slot, id);
     if (!item?.modelPath) continue;
-    assignments.push({ slot, socket, modelPath: item.modelPath });
+    const useNaturalistHorse =
+      import.meta.env.DEV &&
+      slot === "mount" &&
+      item.modelPath.endsWith("/island_horse.glb") &&
+      new URLSearchParams(window.location.search).get("corcel") === "naturalista";
+    const modelPath = useNaturalistHorse
+      ? item.modelPath.replace(/island_horse\.glb$/, "island_horse_naturalist.glb")
+      : item.modelPath;
+    assignments.push({ slot, socket, modelPath });
   }
 
   return assignments;
