@@ -380,8 +380,22 @@ class Board:
 
 
 def longest_acyclic_path(board: Board, node_set: Set[int], color: Color):
+    # Include enemy endpoint nodes directly connected to node_set by a friendly
+    # road so paths starting or ending at an enemy settlement (without crossing
+    # through it) still count that terminal road segment.
+    start_nodes = set(node_set)
+    for n in node_set:
+        for neighbor_node in STATIC_GRAPH.neighbors(n):
+            if neighbor_node in start_nodes:
+                continue
+            edge = tuple(sorted((n, neighbor_node)))
+            if board.is_friendly_road(edge, color) and board.is_enemy_node(
+                neighbor_node, color
+            ):
+                start_nodes.add(neighbor_node)
+
     paths = []
-    for start_node in node_set:
+    for start_node in start_nodes:
         # do DFS when reach leaf node, stop and add to paths
         paths_from_this_node = []
         agenda: List[Tuple[int, Any]] = [(start_node, [])]
@@ -396,17 +410,21 @@ def longest_acyclic_path(board: Board, node_set: Set[int], color: Color):
                 if not board.is_friendly_road(edge, color):
                     continue
 
-                # Can't expand past an enemy node.
-                if board.is_enemy_node(neighbor_node, color):
+                if edge in path_thus_far:
                     continue
 
-                if edge not in path_thus_far:
-                    agenda.append((neighbor_node, path_thus_far + [edge]))
-                    able_to_navigate = True
+                # An enemy settlement ends the path here: count this road edge,
+                # but never expand past the enemy settlement.
+                if board.is_enemy_node(neighbor_node, color):
+                    paths_from_this_node.append(path_thus_far + [edge])
+                    continue
+
+                agenda.append((neighbor_node, path_thus_far + [edge]))
+                able_to_navigate = True
 
             if not able_to_navigate:  # then it is leaf node
                 paths_from_this_node.append(path_thus_far)
 
         paths.extend(paths_from_this_node)
 
-    return max(paths, key=len)
+    return max(paths, key=len, default=[])

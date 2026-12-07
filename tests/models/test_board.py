@@ -526,8 +526,83 @@ def test_plow_on_cycle_does_not_duplicate_connected_component():
     board.build_settlement(Color.BLUE, 3)
 
     assert len(board.find_connected_components(Color.RED)) == 1
-    assert board.road_lengths[Color.RED] >= 5
+    assert board.road_lengths[Color.RED] == 6
     assert board.road_color == Color.RED
+
+
+def test_road_ending_at_enemy_settlement_counts_toward_longest_road():
+    """Regression: a road built directly into an opponent's settlement still counts in Longest Road."""
+    board = Board()
+    # ORANGE has a settlement at node 30 (end of RED's future road)
+    board.build_settlement(Color.ORANGE, 30, initial_build_phase=True)
+
+    # RED builds a 6-road continuous chain whose 6th road terminates at ORANGE's settlement (node 30)
+    board.build_settlement(Color.RED, 24, initial_build_phase=True)
+    for edge in [(24, 25), (25, 26), (26, 27), (27, 28), (28, 29)]:
+        board.build_road(Color.RED, edge)
+    assert board.road_lengths[Color.RED] == 5
+    assert board.road_color == Color.RED
+    assert board.road_length == 5
+
+    # 6th road ends at ORANGE's settlement (node 30) -> must count as 6!
+    board.build_road(Color.RED, (29, 30))
+    assert board.road_lengths[Color.RED] == 6
+    assert board.road_color == Color.RED
+    assert board.road_length == 6
+
+    # BLUE builds 6 roads -> tie at 6 must NOT steal Longest Road from RED!
+    board.build_settlement(Color.BLUE, 45, initial_build_phase=True)
+    for edge in [(45, 46), (46, 48), (48, 49), (49, 50), (50, 51), (51, 52)]:
+        board.build_road(Color.BLUE, edge)
+    assert board.road_lengths[Color.BLUE] == 6
+    assert board.road_color == Color.RED
+    assert board.road_length == 6
+
+
+def test_road_between_two_enemy_settlements_counts_all_edges():
+    """A continuous road touching enemy settlements on BOTH ends counts every road segment without crossing them."""
+    board = Board()
+    # Enemy settlements at both ends: node 24 (ORANGE) and node 29 (BLUE)
+    board.build_settlement(Color.ORANGE, 24, initial_build_phase=True)
+    board.build_settlement(Color.BLUE, 29, initial_build_phase=True)
+
+    # RED starts in the middle at node 26 and builds to BOTH enemy settlements:
+    # 24 - 25 - 26 - 27 - 28 - 29 = 5 roads total
+    board.build_settlement(Color.RED, 26, initial_build_phase=True)
+    board.build_road(Color.RED, (26, 25))
+    board.build_road(Color.RED, (25, 24))
+    board.build_road(Color.RED, (26, 27))
+    board.build_road(Color.RED, (27, 28))
+    board.build_road(Color.RED, (28, 29))
+
+    assert board.road_lengths[Color.RED] == 5
+    assert board.road_color == Color.RED
+    assert board.road_length == 5
+
+
+def test_enemy_settlement_built_at_road_endpoint_preserves_road_length():
+    """When an opponent settles on the tip of your 5-road path, your 5th road still counts."""
+    board = Board()
+    board.build_settlement(Color.RED, 24, initial_build_phase=True)
+    for edge in [(24, 25), (25, 26), (26, 27), (27, 28), (28, 29)]:
+        board.build_road(Color.RED, edge)
+    assert board.road_lengths[Color.RED] == 5
+    assert board.road_color == Color.RED
+
+    # BLUE reaches node 29 (tip of RED's road) and builds a settlement there
+    board.build_settlement(Color.BLUE, 11, initial_build_phase=True)
+    board.build_road(Color.BLUE, (11, 10))
+    board.build_road(Color.BLUE, (10, 29))
+    board.build_settlement(Color.BLUE, 29)
+
+    # RED's road was blocked at the tip, NOT shortened; still 5 roads!
+    assert board.road_lengths[Color.RED] == 5
+    assert board.road_color == Color.RED
+    # And RED cannot build past node 29 (blocked by BLUE's settlement)
+    assert (29, 30) not in board.buildable_edges(Color.RED)
+    # Extending from the other end still counts all 6 roads including (28, 29)
+    board.build_road(Color.RED, (24, 53))
+    assert board.road_lengths[Color.RED] == 6
 
 
 # TODO: Test super long road, cut at many places, to yield 5+ component graph
