@@ -1408,6 +1408,219 @@ def ensure_schema_columns(engine) -> None:
         with engine.begin() as conn:
             _backfill_taken_over_match_participants(conn)
 
+    if {"rooms", "games", "game_actions", "matches", "match_participants"}.issubset(
+        tables
+    ):
+        with engine.begin() as conn:
+            _recover_room_after_longest_road_fix(conn, room_code="NWL2ZD")
+
+
+def _recover_room_after_longest_road_fix(conn, room_code: str = "NWL2ZD") -> bool:
+    """One-time idempotent recovery for a match that ended prematurely due to the
+    terminal-enemy-settlement Longest Road counting bug.
+
+    Replays the full recorded action log from ``games.base_state`` using the fixed
+    engine. Only mutates the database if the replayed match is genuinely still
+    in progress (``game.winning_color() is None``), in which case it:
+      1. Updates ``games.head_state`` with the corrected board & player scores
+         while preserving live RNG / dice deck / dev deck state.
+      2. Deletes the premature ``matches`` / ``match_participants`` outcome rows.
+      3. Puts the room into ``PAUSED`` status so the original humans can resume
+         from that exact move.
+    """
+    try:
+        room_row = conn.execute(
+            text(
+                "SELECT room_code, status, game_id, config_json, seats_json "
+                "FROM rooms WHERE room_code = :code"
+            ),
+            {"code": room_code},
+        ).fetchone()
+    except Exception:
+        return False
+
+    if not room_row:
+        return False
+
+    _, _status, game_id, config_raw, seats_raw = room_row
+    if not game_id:
+        return False
+
+    try:
+        cfg = json.loads(config_raw or "{}")
+        if not isinstance(cfg, dict):
+            cfg = {}
+    except Exception:
+        cfg = {}
+
+    if cfg.get("longest_road_recovered"):
+        return False
+
+    # Only recover if a premature match completion was recorded for this game.
+    match_row = conn.execute(
+        text("SELECT game_id FROM matches WHERE game_id = :gid"),
+        {"gid": game_id},
+    ).fetchone()
+    if match_row is None:
+        return False
+
+    game_row = conn.execute(
+        text(
+            "SELECT schema_version, player_specs, base_index, base_state, "
+            "       head_index, head_state, seat_metadata_json "
+            "FROM games WHERE uuid = :gid"
+        ),
+        {"gid": game_id},
+    ).fetchone()
+    if game_row is None:
+        return False
+
+    (
+        schema_version,
+        player_specs_raw,
+        base_index,
+        base_state_raw,
+        head_index,
+        head_state_raw,
+        seat_meta_raw,
+    ) = game_row
+    if schema_version != SCHEMA_VERSION:
+        return False
+
+    action_rows = conn.execute(
+        text(
+            'SELECT payload FROM game_actions '
+            'WHERE uuid = :gid AND "index" >= :start_idx AND "index" < :end_idx '
+            'ORDER BY "index" ASC'
+        ),
+        {"gid": game_id, "start_idx": int(base_index), "end_idx": int(head_index)},
+    ).fetchall()
+    if len(action_rows) != int(head_index) - int(base_index):
+        return False
+
+    try:
+        base_doc = json.loads(base_state_raw)
+        old_head_doc = json.loads(head_state_raw)
+        specs = json.loads(player_specs_raw)
+        colors = [Color[c] for c in base_doc["colors"]]
+        players = [REGISTRY.build(spec, color) for spec, color in zip(specs, colors)]
+        game = state_from_json(base_doc, players)
+        game.id = game_id
+        for (payload_raw,) in action_rows:
+            record = action_record_from_json(json.loads(payload_raw))
+            game.execute(record.action, validate_action=False, action_record=record)
+    except Exception:
+        return False
+
+    # Only undo match completion if the corrected engine confirms the game has NOT been won yet.
+    if game.winning_color() is not None:
+        return False
+
+    new_head_doc = state_to_json(game)
+    if "random_state" in old_head_doc:
+        new_head_doc["random_state"] = old_head_doc["random_state"]
+    if "dice_deck" in old_head_doc:
+        new_head_doc["dice_deck"] = old_head_doc["dice_deck"]
+    if "development_listdeck" in old_head_doc:
+        new_head_doc["development_listdeck"] = old_head_doc["development_listdeck"]
+
+    ts = int(time.time())
+    updated_specs = list(specs)
+    seat_meta: dict = {}
+    try:
+        parsed_meta = json.loads(seat_meta_raw or "{}")
+        if isinstance(parsed_meta, dict):
+            seat_meta = parsed_meta
+    except Exception:
+        seat_meta = {}
+
+    doc_colors = new_head_doc.get("colors") or []
+    for col, meta in seat_meta.items():
+        if not isinstance(meta, dict):
+            continue
+        orig_key = str(meta.get("original_player_key") or meta.get("player_key") or "")
+        if orig_key != "HUMAN":
+            continue
+        if col in doc_colors:
+            idx = doc_colors.index(col)
+            if idx < len(updated_specs):
+                updated_specs[idx] = "HUMAN"
+        if meta.get("taken_over_by_bot"):
+            meta["taken_over_by_bot"] = False
+            meta["takeover_reason"] = None
+            meta["player_key"] = "HUMAN"
+            meta["seat_kind"] = str(meta.get("original_seat_kind") or "GUEST")
+            meta["username"] = (
+                meta.get("original_username") if meta["seat_kind"] == "USER" else None
+            )
+            meta["display_name"] = str(
+                meta.get("original_display_name") or COLOR_LABELS_PT.get(col, col)
+            )
+            meta["avatar_config"] = dict(meta.get("original_avatar_config") or {})
+        meta["last_seen_at"] = ts
+
+    ps = new_head_doc.get("player_state") or {}
+    public_vps: dict[str, int] = {}
+    for idx, col in enumerate(doc_colors):
+        public_vps[str(col)] = int(ps.get(f"P{idx}_VICTORY_POINTS", 0) or 0)
+
+    cfg["saved_at"] = ts
+    cfg["saved_by_color"] = None
+    cfg["saved_by_name"] = "Recuperação (Maior Estrada)"
+    cfg["saved_turn"] = int(new_head_doc.get("num_turns") or 0)
+    cfg["saved_vps"] = public_vps
+    cfg["longest_road_recovered"] = True
+
+    try:
+        seats = json.loads(seats_raw or "[]")
+        if isinstance(seats, list):
+            for seat in seats:
+                if isinstance(seat, dict):
+                    seat.pop("resume_last_seen_at", None)
+        else:
+            seats = []
+    except Exception:
+        seats = []
+
+    conn.execute(
+        text("DELETE FROM match_participants WHERE game_id = :gid"),
+        {"gid": game_id},
+    )
+    conn.execute(
+        text("DELETE FROM matches WHERE game_id = :gid"),
+        {"gid": game_id},
+    )
+    conn.execute(
+        text(
+            "UPDATE games "
+            "SET head_state = :head_state, "
+            "    player_specs = :player_specs, "
+            "    seat_metadata_json = :seat_meta "
+            "WHERE uuid = :gid"
+        ),
+        {
+            "head_state": json.dumps(new_head_doc),
+            "player_specs": json.dumps(updated_specs),
+            "seat_meta": json.dumps(seat_meta) if seat_meta else seat_meta_raw,
+            "gid": game_id,
+        },
+    )
+    conn.execute(
+        text(
+            "UPDATE rooms "
+            "SET status = 'PAUSED', "
+            "    config_json = :cfg, "
+            "    seats_json = :seats "
+            "WHERE room_code = :code"
+        ),
+        {
+            "cfg": json.dumps(cfg),
+            "seats": json.dumps(seats),
+            "code": room_code,
+        },
+    )
+    return True
+
 
 def _backfill_taken_over_match_participants(conn) -> None:
     """Credit historical taken-over human seats back to their original user/guest identity."""
@@ -2816,8 +3029,9 @@ def list_active_rooms(
     caller_tokens_by_room: dict[str, str] | None = None,
 ) -> list[dict]:
     session = db.session
-    rooms = session.query(StoredRoom).limit(60).all()
-    active_candidates = [r for r in rooms if r.status != "CLOSED"]
+    active_candidates = (
+        session.query(StoredRoom).filter(StoredRoom.status != "CLOSED").all()
+    )
 
     game_ids = [r.game_id for r in active_candidates if r.game_id]
     finished_game_ids: set[str] = set()

@@ -231,3 +231,197 @@ def test_pause_restores_taken_over_human_and_leave_resume_clears_presence(client
     )
     assert r_leave.status_code == 200
     assert r_leave.get_json()["room"]["all_humans_present"] is False
+
+
+def test_nwl2zd_longest_road_recovery_replays_and_pauses_room(client):
+    import json
+    from catanatron.models.enums import Action, ActionType, BRICK, WOOD
+    from catanatron.models.player import Color
+    from catanatron.serialization import state_to_json
+    from catanatron.state_functions import player_deck_replenish, player_key
+    from catanatron.web.models import (
+        StoredGame,
+        StoredMatch,
+        StoredMatchParticipant,
+        StoredRoom,
+        db,
+        ensure_schema_columns,
+        get_game_state,
+        record_completed_match,
+        upsert_game_state,
+    )
+
+    u_pomba = client.post(
+        "/api/auth/register",
+        json={"username": "pomba_rec", "password": "pw1234", "display_name": "pomba"},
+    ).get_json()
+    u_angelim = client.post(
+        "/api/auth/register",
+        json={"username": "angelim_rec", "password": "pw1234", "display_name": "Angelim"},
+    ).get_json()
+
+    r_create = client.post(
+        "/api/rooms",
+        json={
+            "host_name": "pomba",
+            "players": ["HUMAN", "HUMAN", "CATANATRON"],
+            "vps_to_win": 5,
+        },
+        headers={"Authorization": f"Bearer {u_pomba['auth_token']}"},
+    )
+    assert r_create.status_code == 200
+    room_code = r_create.get_json()["room_code"]
+    host_token = r_create.get_json()["seat_token"]
+
+    r_join = client.post(
+        f"/api/rooms/{room_code}/join",
+        json={"player_name": "Angelim"},
+        headers={"Authorization": f"Bearer {u_angelim['auth_token']}"},
+    )
+    assert r_join.status_code == 200
+
+    r_start = client.post(
+        f"/api/rooms/{room_code}/start",
+        json={"token": host_token},
+    )
+    assert r_start.status_code == 200
+    game_id = r_start.get_json()["game_id"]
+
+    with client.application.app_context():
+        # Rename room to NWL2ZD so the one-time recovery targets it
+        room = db.session.get(StoredRoom, room_code)
+        room.room_code = "NWL2ZD"
+        db.session.commit()
+
+        game = get_game_state(game_id)
+        # Re-anchor base_state with deterministic resources and seating order [RED, BLUE, ORANGE]
+        # so the replay log produces an exact 6-vs-6 road tie with RED's 6th road ending at ORANGE's settlement
+        order = list(game.state.colors)
+        red_c, blue_c, orange_c = Color.RED, Color.BLUE, Color.ORANGE
+
+        # Give RED and BLUE enough wood/brick for 5 roads each + BLUE 1 settlement so BLUE has 3 base VPs
+        for c in (red_c, blue_c):
+            player_deck_replenish(game.state, c, WOOD, 8)
+            player_deck_replenish(game.state, c, BRICK, 8)
+        # Persist updated base_state before executing recorded actions
+        stored = db.session.get(StoredGame, game_id)
+        stored.base_state = json.dumps(state_to_json(game))
+        stored.head_state = stored.base_state
+        db.session.commit()
+
+        # Execute initial build phase in game's exact turn order
+        init_spots = {
+            red_c: [(24, (24, 25)), (12, (12, 13))],
+            blue_c: [(45, (45, 46)), (37, (37, 38))],
+            orange_c: [(30, (30, 31)), (34, (34, 35))],
+        }
+        round_idx = {c: 0 for c in order}
+        while game.state.is_initial_build_phase:
+            curr = game.state.current_color()
+            node_id, edge = init_spots[curr][round_idx[curr]]
+            game.execute(Action(curr, ActionType.BUILD_SETTLEMENT, node_id), validate_action=False)
+            game.execute(Action(curr, ActionType.BUILD_ROAD, edge), validate_action=False)
+            round_idx[curr] += 1
+
+        # RED builds 5 more roads ending directly at ORANGE's settlement (node 30) -> 6 continuous roads!
+        for edge in [(25, 26), (26, 27), (27, 28), (28, 29), (29, 30)]:
+            game.execute(Action(red_c, ActionType.BUILD_ROAD, edge), validate_action=False)
+        # BLUE builds 5 more roads -> 6 continuous roads (ties RED at 6, must NOT take Longest Road!)
+        for edge in [(46, 48), (48, 49), (49, 50), (50, 51), (51, 52)]:
+            game.execute(Action(blue_c, ActionType.BUILD_ROAD, edge), validate_action=False)
+
+        upsert_game_state(game)
+        assert game.winning_color() is None
+        assert game.state.board.road_color == red_c
+        assert game.state.board.road_lengths[red_c] == 6
+        assert game.state.board.road_lengths[blue_c] == 6
+
+        # Now simulate the buggy historical DB state before the Longest Road fix:
+        # RED miscounted as 5, BLUE wrongly stole Longest Road (+2 VP -> 5 VP = premature win!)
+        buggy_doc = state_to_json(game)
+        red_k = player_key(game.state, red_c)
+        blue_k = player_key(game.state, blue_c)
+        buggy_doc["board"]["road_lengths"]["RED"] = 5
+        buggy_doc["board"]["road_color"] = "BLUE"
+        buggy_doc["board"]["road_length"] = 6
+        buggy_doc["player_state"][f"{red_k}_LONGEST_ROAD_LENGTH"] = 5
+        buggy_doc["player_state"][f"{red_k}_HAS_ROAD"] = False
+        buggy_doc["player_state"][f"{red_k}_VICTORY_POINTS"] = 2
+        buggy_doc["player_state"][f"{red_k}_ACTUAL_VICTORY_POINTS"] = 2
+        buggy_doc["player_state"][f"{blue_k}_LONGEST_ROAD_LENGTH"] = 6
+        buggy_doc["player_state"][f"{blue_k}_HAS_ROAD"] = True
+        buggy_doc["player_state"][f"{blue_k}_VICTORY_POINTS"] = 5
+        buggy_doc["player_state"][f"{blue_k}_ACTUAL_VICTORY_POINTS"] = 5
+
+        stored = db.session.get(StoredGame, game_id)
+        stored.head_state = json.dumps(buggy_doc)
+        db.session.commit()
+
+        buggy_game = get_game_state(game_id)
+        assert buggy_game.winning_color() == blue_c
+        match_before = record_completed_match(buggy_game)
+        assert match_before is not None
+        assert match_before.winning_color == "BLUE"
+
+        # Run startup recovery!
+        ensure_schema_columns(db.engine)
+        db.session.expire_all()
+
+        # 1. Premature match & participants deleted from ranking
+        assert db.session.get(StoredMatch, game_id) is None
+        assert (
+            db.session.query(StoredMatchParticipant)
+            .filter_by(game_id=game_id)
+            .count()
+            == 0
+        )
+
+        # 2. Replayed game state restored accurately with RED keeping Longest Road at 6
+        recovered_game = get_game_state(game_id)
+        assert recovered_game is not None
+        assert recovered_game.winning_color() is None
+        assert recovered_game.state.board.road_color == red_c
+        assert recovered_game.state.board.road_lengths[red_c] == 6
+        assert recovered_game.state.board.road_lengths[blue_c] == 6
+        assert recovered_game.state.player_state[f"{red_k}_HAS_ROAD"] is True
+        assert recovered_game.state.player_state[f"{blue_k}_HAS_ROAD"] is False
+
+        # 3. Room NWL2ZD is PAUSED and marked recovered (idempotent)
+        recovered_room = db.session.get(StoredRoom, "NWL2ZD")
+        assert recovered_room.status == "PAUSED"
+        assert json.loads(recovered_room.config_json)["longest_road_recovered"] is True
+
+        # Idempotency check: running ensure_schema_columns again changes nothing
+        ensure_schema_columns(db.engine)
+        db.session.expire_all()
+        assert db.session.get(StoredRoom, "NWL2ZD").status == "PAUSED"
+
+    # 4. Appears in Open Rooms list and both humans can resume seamlessly by auth account!
+    r_open = client.get(
+        "/api/rooms",
+        headers={"Authorization": f"Bearer {u_pomba['auth_token']}"},
+    )
+    assert r_open.status_code == 200
+    assert any(
+        r["room_code"] == "NWL2ZD" and r["status"] == "PAUSED"
+        for r in r_open.get_json()["rooms"]
+    )
+
+    client.get(
+        "/api/rooms/NWL2ZD",
+        headers={"Authorization": f"Bearer {u_pomba['auth_token']}"},
+    )
+    r_ready = client.get(
+        "/api/rooms/NWL2ZD",
+        headers={"Authorization": f"Bearer {u_angelim['auth_token']}"},
+    )
+    assert r_ready.status_code == 200
+    assert r_ready.get_json()["all_humans_present"] is True
+
+    r_resume = client.post(
+        "/api/rooms/NWL2ZD/resume",
+        json={},
+        headers={"Authorization": f"Bearer {u_pomba['auth_token']}"},
+    )
+    assert r_resume.status_code == 200
+    assert r_resume.get_json()["room"]["status"] == "IN_PROGRESS"
