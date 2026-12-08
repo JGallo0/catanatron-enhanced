@@ -1089,6 +1089,31 @@ function findObjectInContainer(
   return found;
 }
 
+const neckToRider = new THREE.Matrix4();
+const headAnchor = new THREE.Vector3();
+const neckRotation = new THREE.Quaternion();
+const neckScale = new THREE.Vector3();
+const headMotion = new THREE.Quaternion();
+const headMotionEuler = new THREE.Euler();
+
+function syncHeadToNeck(rig: AvatarRigInstance, pitch = 0, yaw = 0): void {
+  const { socket_head: head, socket_torso: torso } = rig.sockets;
+  const neck = torso.getObjectByName("neck_sculpt")?.parent;
+  if (!neck) {
+    head.position.set(...AVATAR_SOCKET_OFFSETS.socket_head);
+    head.rotation.set(pitch, yaw, 0);
+    return;
+  }
+  // Update only the neck chain, not the rest of the avatar scene.
+  neck.updateWorldMatrix(true, false);
+  neckToRider.copy(rig.riderPivot.matrixWorld).invert().multiply(neck.matrixWorld);
+  headAnchor.set(0, 0.02, 0).applyMatrix4(neckToRider);
+  head.position.copy(headAnchor);
+  neckToRider.decompose(headAnchor, neckRotation, neckScale);
+  headMotionEuler.set(pitch, yaw, 0);
+  head.quaternion.copy(neckRotation).multiply(headMotion.setFromEuler(headMotionEuler));
+}
+
 export function createRoyalThroneGroup(): THREE.Group {
   const throne = new THREE.Group();
   throne.name = "royal_victory_throne";
@@ -1446,6 +1471,7 @@ export function applyAvatarCombinationAndPose(
   setBonesRotationIn(rig.sockets.socket_torso, bonePose);
   setBonesRotationIn(rig.sockets.socket_legs, bonePose);
   setBonesRotationIn(rig.sockets.socket_cape, bonePose);
+  syncHeadToNeck(rig);
 
   // 3. Synchronize right-hand prop exact palm center from articulated `rig_hand_r`!
   rig.riderPivot.updateMatrixWorld(true);
@@ -1876,17 +1902,11 @@ export function updateAvatarAnimation(
     }
   }
 
-  const headBase = AVATAR_SOCKET_OFFSETS.socket_head;
-  rig.sockets.socket_head.position.set(
-    headBase[0],
-    headBase[1] + breath * 0.005,
-    headBase[2]
-  );
-  rig.sockets.socket_head.rotation.set(
+  syncHeadToNeck(
+    rig,
     Math.sin(elapsedSeconds * 1.25) * 0.015 +
       (rig.stagePose === "throne" ? -0.025 : 0),
-    gentleSway * (rig.stagePose === "throne" ? 0.045 : 0.032),
-    0
+    gentleSway * (rig.stagePose === "throne" ? 0.045 : 0.032)
   );
 
   if (rig.stagePose === "throne") {
