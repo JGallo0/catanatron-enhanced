@@ -1266,9 +1266,9 @@ test("queues simultaneous award conquests FIFO with cinematic overlay and cleans
   });
   expect(screen.getByTestId("board")).toBeInTheDocument();
 
-  // Trigger multiplayer poll for dualAward state (poll interval is 700ms)
+  // Trigger multiplayer poll for dualAward state
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(800);
+    await vi.advanceTimersByTimeAsync(1200);
   });
 
   const firstOverlay = screen.getByTestId("award-conquest-overlay");
@@ -1331,9 +1331,9 @@ test("shows DiceRollOverlay in multiplayer polling even when ROLL is followed by
   });
   expect(screen.getByTestId("board")).toBeInTheDocument();
 
-  // Fast multiplayer poll (250ms) catches the jumped state [ROLL(2,6), END_TURN]
+  // Multiplayer poll (900ms) catches the jumped state [ROLL(2,6), END_TURN]
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(280);
+    await vi.advanceTimersByTimeAsync(950);
   });
 
   // DiceRollOverlay MUST open with João as roller even though END_TURN was the last record

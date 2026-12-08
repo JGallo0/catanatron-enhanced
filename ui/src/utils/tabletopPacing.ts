@@ -165,9 +165,10 @@ export function findLatestRollRecord(
 
 /**
  * Adaptive multiplayer poll delay (ms):
- * - 250ms during human-to-human turns & active trade negotiations for snappy interaction
- * - 350ms when watching bot turns as a non-coordinator so every ROLL is caught cleanly
- * - 1500ms when browser tab is hidden to conserve battery/bandwidth
+ * - 900ms during human-to-human turns & active trade negotiations
+ * - 1100ms when watching bot turns as a non-coordinator
+ * - 2000ms when taken over by bot
+ * - 4000ms when browser tab is hidden to conserve battery & database quota
  */
 export function getMultiplayerPollIntervalMs(
   gameState: Pick<
@@ -178,20 +179,20 @@ export function getMultiplayerPollIntervalMs(
   isTabHidden = false,
   isTakenOver = false
 ): number {
-  if (isTabHidden) return 1500;
-  if (isTakenOver) return 700;
+  if (isTabHidden) return 4000;
+  if (isTakenOver) return 2000;
   if (
     gameState.is_resolving_trade ||
     gameState.current_prompt === "DECIDE_TRADE" ||
     gameState.current_prompt === "DECIDE_ACCEPTEES"
   ) {
-    return 250;
+    return 900;
   }
   const isBotTurn = gameState.bot_colors.includes(gameState.current_color);
   if (!isBotTurn && (mySeatColor === null || gameState.current_color !== mySeatColor)) {
-    return 250;
+    return 900;
   }
-  return 350;
+  return 1100;
 }
 
 export type TransitionVisuals = {
