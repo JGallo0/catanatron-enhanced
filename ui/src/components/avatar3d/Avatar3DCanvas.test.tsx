@@ -1,5 +1,5 @@
 import { createRef } from "react";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import * as THREE from "three";
 import Avatar3DCanvas, {
@@ -46,6 +46,7 @@ vi.mock("three", async (importOriginal) => {
     setClearColor = vi.fn();
     ["render"] = vi.fn();
     dispose = vi.fn();
+    forceContextLoss = vi.fn();
 
     constructor(opts?: { canvas?: HTMLCanvasElement }) {
       if (mockState.throwOnRendererInit) {
@@ -117,6 +118,7 @@ const mockRendererInstances: Array<{
   setClearColor: ReturnType<typeof vi.fn>;
   render: ReturnType<typeof vi.fn>;
   dispose: ReturnType<typeof vi.fn>;
+  forceContextLoss: ReturnType<typeof vi.fn>;
   getSize: ReturnType<typeof vi.fn>;
   getPixelRatio: ReturnType<typeof vi.fn>;
   shadowMap: { enabled: boolean; type: number };
@@ -771,5 +773,248 @@ describe("Avatar3DCanvas", () => {
     );
     const snap = ref.current?.capturePortraitSnapshot();
     expect(snap).toContain("data:image/webp");
+  });
+
+  test("releases probe WebGL context in isWebGLSupported and calls forceContextLoss on unmount", async () => {
+    const loseContext = vi.fn();
+    HTMLCanvasElement.prototype.getContext = vi.fn((type: string) => {
+      if (type === "webgl2" || type === "webgl") {
+        return {
+          getExtension: vi.fn((ext: string) =>
+            ext === "WEBGL_lose_context" ? { loseContext } : null
+          ),
+        } as unknown as RenderingContext;
+      }
+      return null;
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+    expect(isWebGLSupported()).toBe(true);
+    expect(loseContext).toHaveBeenCalledTimes(1);
+
+    const { unmount } = render(
+      <Avatar3DCanvas config={{ bodyType: "athletic", outfit: "settler" }} mode="hero" />
+    );
+    const renderer = mockRendererInstances[0];
+    unmount();
+    expect(renderer.dispose).toHaveBeenCalledTimes(1);
+    expect(renderer.forceContextLoss).toHaveBeenCalledTimes(1);
+  });
+
+  test("does not abort or blank out when parent polls pass fresh config objects mid-GLB load", async () => {
+    HTMLCanvasElement.prototype.getContext = vi.fn((type: string) => {
+      if (type === "webgl2" || type === "webgl") return {} as RenderingContext;
+      return null;
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+    // Defer GLB resolution so we can simulate HomePage / RoomLobbyPage polling re-renders mid-load.
+    const deferredResolvers: Array<() => void> = [];
+    mockLoadAsync.mockImplementation(
+      (url: string) =>
+        new Promise((resolve) => {
+          deferredResolvers.push(() => {
+            if (url.includes("/bodies/")) resolve(makeMockGlbScene("mat_skin"));
+            else if (url.includes("/heads/")) resolve(makeMockGlbScene("mat_eyes"));
+            else resolve(makeMockGlbScene("mat_primary"));
+          });
+        })
+    );
+
+    const onReady = vi.fn();
+    const baseConfig = {
+      version: 2 as const,
+      bodyType: "athletic" as const,
+      headShape: "oval" as const,
+      outfit: "captain" as const,
+      colors: {
+        skin: "#f3cfb3",
+        hair: "#5a3821",
+        eyes: "#0284c7",
+        outfitPrimary: "#dc2626",
+        outfitSecondary: "#1e3a8a",
+        outfitTrim: "#facc15",
+        mount: "#854d0e",
+      },
+    };
+
+    const { rerender } = render(
+      <Avatar3DCanvas config={baseConfig} mode="hero" onReady={onReady} />
+    );
+
+    // Wait for initial GLB requests to be in-flight
+    await waitFor(() => {
+      expect(deferredResolvers.length).toBeGreaterThan(0);
+    });
+    const initialFetchCount = mockLoadAsync.mock.calls.length;
+
+    // Simulate API poll returning a brand-new object reference with identical config while GLBs are still loading
+    rerender(
+      <Avatar3DCanvas
+        config={{ ...baseConfig, colors: { ...baseConfig.colors } }}
+        mode="hero"
+        onReady={onReady}
+      />
+    );
+    // Simulate a color-only tweak while GLBs are still loading
+    rerender(
+      <Avatar3DCanvas
+        config={{
+          ...baseConfig,
+          colors: { ...baseConfig.colors, outfitPrimary: "#059669" },
+        }}
+        mode="hero"
+        onReady={onReady}
+      />
+    );
+
+    // Must not have aborted or duplicated GLB fetches
+    expect(mockLoadAsync.mock.calls.length).toBe(initialFetchCount);
+
+    // Resolve all pending GLB loads
+    await act(async () => {
+      deferredResolvers.forEach((resolve) => resolve());
+    });
+
+    await waitFor(() => {
+      expect(onReady).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByTestId("avatar-3d-fallback")).not.toBeInTheDocument();
+    expect(mockRendererInstances[0].render).toHaveBeenCalled();
+  });
+
+  test("recovers cleanly without poisoning loadedModelKeyRef when model changes mid-load and switches back", async () => {
+    HTMLCanvasElement.prototype.getContext = vi.fn((type: string) => {
+      if (type === "webgl2" || type === "webgl") return {} as RenderingContext;
+      return null;
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+    const pendingByUrl = new Map<string, Array<(scene: { scene: THREE.Group }) => void>>();
+    mockLoadAsync.mockImplementation(
+      (url: string) =>
+        new Promise((resolve) => {
+          const list = pendingByUrl.get(url) ?? [];
+          list.push(resolve);
+          pendingByUrl.set(url, list);
+        })
+    );
+
+    const flushAllPending = () => {
+      for (const [url, resolvers] of pendingByUrl.entries()) {
+        for (const resolve of resolvers) {
+          resolve(
+            url.includes("/bodies/")
+              ? makeMockGlbScene("mat_skin")
+              : makeMockGlbScene("mat_primary")
+          );
+        }
+      }
+      pendingByUrl.clear();
+    };
+
+    const onReady = vi.fn();
+    const configA = { version: 2 as const, bodyType: "athletic" as const, outfit: "settler" as const };
+    const configB = { version: 2 as const, bodyType: "athletic" as const, outfit: "captain" as const };
+
+    const { rerender } = render(
+      <Avatar3DCanvas config={configA} mode="card" onReady={onReady} />
+    );
+    await waitFor(() => {
+      expect(pendingByUrl.size).toBeGreaterThan(0);
+    });
+
+    // Switch to B while A is still downloading (aborts A), then switch right back to A (aborts B)
+    rerender(<Avatar3DCanvas config={configB} mode="card" onReady={onReady} />);
+    rerender(<Avatar3DCanvas config={configA} mode="card" onReady={onReady} />);
+
+    // Now finish all pending network loads — A must still complete and invoke onReady!
+    await act(async () => {
+      flushAllPending();
+    });
+
+    await waitFor(() => {
+      expect(onReady).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByTestId("avatar-3d-fallback")).not.toBeInTheDocument();
+  });
+
+  test("handles webglcontextlost by restoring on webglcontextrestored or falling back to 2D PlayerAvatar if unrecovered", async () => {
+    HTMLCanvasElement.prototype.getContext = vi.fn((type: string) => {
+      if (type === "webgl2" || type === "webgl") return {} as RenderingContext;
+      return null;
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+    const onReady = vi.fn();
+    render(
+      <Avatar3DCanvas
+        config={{ version: 2, bodyType: "athletic", outfit: "settler" }}
+        mode="card"
+        onReady={onReady}
+      />
+    );
+
+    await waitFor(() => {
+      expect(onReady).toHaveBeenCalledTimes(1);
+    });
+
+    const renderer = mockRendererInstances[0];
+    const renderCallsBeforeLoss = renderer.render.mock.calls.length;
+
+    vi.useFakeTimers();
+    try {
+      // 1) Context lost then restored before 1500ms timeout -> stays in 3D and re-renders
+      const lostEvent1 = new Event("webglcontextlost", { cancelable: true });
+      act(() => {
+        renderer.domElement.dispatchEvent(lostEvent1);
+      });
+      expect(lostEvent1.defaultPrevented).toBe(true);
+
+      act(() => {
+        renderer.domElement.dispatchEvent(new Event("webglcontextrestored"));
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.queryByTestId("avatar-3d-fallback")).not.toBeInTheDocument();
+      expect(renderer.render.mock.calls.length).toBeGreaterThan(renderCallsBeforeLoss);
+
+      // 2) Context lost and NOT restored -> falls back to 2D PlayerAvatar after 1500ms
+      const lostEvent2 = new Event("webglcontextlost", { cancelable: true });
+      act(() => {
+        renderer.domElement.dispatchEvent(lostEvent2);
+      });
+      act(() => {
+        vi.advanceTimersByTime(1600);
+      });
+      expect(screen.getByTestId("avatar-3d-fallback")).toBeInTheDocument();
+      expect(screen.getByTestId("player-avatar")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("falls back to 2D PlayerAvatar instead of blank canvas when all GLB downloads fail", async () => {
+    HTMLCanvasElement.prototype.getContext = vi.fn((type: string) => {
+      if (type === "webgl2" || type === "webgl") return {} as RenderingContext;
+      return null;
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mockLoadAsync.mockRejectedValue(new Error("Simulated CDN failure"));
+
+    try {
+      render(
+        <Avatar3DCanvas
+          config={{ version: 2, bodyType: "athletic", outfit: "settler" }}
+          mode="hero"
+        />
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId("avatar-3d-fallback")).toBeInTheDocument();
+      });
+      expect(screen.getByTestId("player-avatar")).toBeInTheDocument();
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

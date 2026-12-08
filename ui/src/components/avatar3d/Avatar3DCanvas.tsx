@@ -83,7 +83,12 @@ export function isWebGLSupported(): boolean {
   if (typeof document === "undefined") return false;
   try {
     const canvas = document.createElement("canvas");
-    return Boolean(canvas.getContext("webgl2") || canvas.getContext("webgl"));
+    const gl = (canvas.getContext("webgl2") ||
+      canvas.getContext("webgl")) as WebGLRenderingContext | null;
+    if (!gl) return false;
+    // Immediately release the probe context so mounting multiple 3D avatars never leaks WebGL contexts.
+    gl.getExtension?.("WEBGL_lose_context")?.loseContext();
+    return true;
   } catch {
     return false;
   }
@@ -178,10 +183,11 @@ export const Avatar3DCanvas = forwardRef<
   },
   ref
 ) {
-  const resolved = useMemo(
-    () => resolveAvatarConfig(config, username),
-    [config, username]
-  );
+  const rawResolved = resolveAvatarConfig(config, username);
+  const resolvedKey = JSON.stringify(rawResolved);
+  // Stabilize resolved reference by content so API polls passing fresh config objects never abort GLB loads.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const resolved = useMemo(() => rawResolved, [resolvedKey]);
 
   const effectiveBgMode =
     backgroundMode ?? (mode === "hero" ? "transparent" : "themed");
@@ -193,6 +199,7 @@ export const Avatar3DCanvas = forwardRef<
   );
 
   const [webglFailed, setWebglFailed] = useState(() => !isWebGLSupported());
+  const [contextGeneration, setContextGeneration] = useState(0);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -202,8 +209,10 @@ export const Avatar3DCanvas = forwardRef<
   const rigRef = useRef<AvatarRigInstance | null>(null);
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
+  const latestResolvedRef = useRef(resolved);
+  latestResolvedRef.current = resolved;
 
-  const lastModelKeyRef = useRef<string>("");
+  const loadedModelKeyRef = useRef<string>("");
   const lastFaceKeyRef = useRef<string>("");
   const lastAuraRef = useRef<string>("");
   const hasSignaledReadyRef = useRef<boolean>(false);
@@ -366,10 +375,36 @@ export const Avatar3DCanvas = forwardRef<
     cameraRef.current = camera;
     controlsRef.current = controls;
     rigRef.current = rig;
-    lastModelKeyRef.current = "";
+    loadedModelKeyRef.current = "";
     lastFaceKeyRef.current = "";
     lastAuraRef.current = "";
     hasSignaledReadyRef.current = false;
+
+    let contextLostTimer: ReturnType<typeof setTimeout> | null = null;
+    const handleContextLost = (event: Event) => {
+      event.preventDefault();
+      loadedModelKeyRef.current = "";
+      if (contextLostTimer) clearTimeout(contextLostTimer);
+      // If the browser doesn't restore the WebGL context promptly, fall back to crisp 2D avatar instead of staying blank.
+      contextLostTimer = setTimeout(() => {
+        setWebglFailed(true);
+      }, 1500);
+    };
+    const handleContextRestored = () => {
+      if (contextLostTimer) {
+        clearTimeout(contextLostTimer);
+        contextLostTimer = null;
+      }
+      loadedModelKeyRef.current = "";
+      lastFaceKeyRef.current = "";
+      lastAuraRef.current = "";
+      setContextGeneration((g) => g + 1);
+    };
+    renderer.domElement.addEventListener("webglcontextlost", handleContextLost);
+    renderer.domElement.addEventListener(
+      "webglcontextrestored",
+      handleContextRestored
+    );
 
     const handleResize = () => {
       const nextW = Math.max(container.clientWidth || 320, 64);
@@ -400,6 +435,15 @@ export const Avatar3DCanvas = forwardRef<
     rafId = requestAnimationFrame(animate);
 
     return () => {
+      if (contextLostTimer) clearTimeout(contextLostTimer);
+      renderer.domElement.removeEventListener(
+        "webglcontextlost",
+        handleContextLost
+      );
+      renderer.domElement.removeEventListener(
+        "webglcontextrestored",
+        handleContextRestored
+      );
       cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
       controls.dispose();
@@ -407,6 +451,9 @@ export const Avatar3DCanvas = forwardRef<
       disposeObjectTree(lights);
       scene.clear();
       renderer.dispose();
+      (
+        renderer as THREE.WebGLRenderer & { forceContextLoss?: () => void }
+      ).forceContextLoss?.();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
@@ -415,6 +462,7 @@ export const Avatar3DCanvas = forwardRef<
       cameraRef.current = null;
       controlsRef.current = null;
       rigRef.current = null;
+      loadedModelKeyRef.current = "";
     };
   }, [webglFailed]);
 
@@ -426,74 +474,122 @@ export const Avatar3DCanvas = forwardRef<
     controls.enabled = interactive;
     controls.enableZoom = interactive && mode === "studio";
     applyCameraPreset(camera, controls, cameraFocus, resolved.mount, stagePose);
-  }, [cameraFocus, interactive, mode, resolved.mount, stagePose]);
+  }, [cameraFocus, interactive, mode, resolved.mount, stagePose, contextGeneration]);
 
-  // Compose/update modular parts, aura, and material colors
+  // Load/swap modular 3D GLB meshes ONLY when modelSignature/stagePose/context actually changes.
+  // Crucially, mark loadedModelKeyRef ONLY after populateAvatarRig finishes without abort so an
+  // aborted load (e.g. from a mid-load poll or StrictMode remount) can never leave an empty rig.
   useEffect(() => {
     const rig = rigRef.current;
     const renderer = rendererRef.current;
     const scene = sceneRef.current;
     const camera = cameraRef.current;
     if (webglFailed || !rig) return;
+    if (loadedModelKeyRef.current === modelSignature) return;
 
     const controller = new AbortController();
-    const modelsChanged = lastModelKeyRef.current !== modelSignature;
-    const faceChanged = lastFaceKeyRef.current !== faceSignature;
-    const auraChanged = lastAuraRef.current !== resolved.aura;
 
-    if (!modelsChanged) {
-      rig.stagePose = stagePose;
-      if (faceChanged) {
-        updateAvatarBodyProportions(rig, resolved.bodyType);
-        updateAvatarFacialFeatures(rig, resolved);
-        applyAvatarCombinationAndPose(rig, resolved);
-        lastFaceKeyRef.current = faceSignature;
-      }
-      if (auraChanged) {
+    populateAvatarRig(rig, latestResolvedRef.current, {
+      signal: controller.signal,
+      stagePose,
+    })
+      .then(() => {
+        if (controller.signal.aborted) return;
+        const latest = latestResolvedRef.current;
+        const expectedAssignments = getResolvedModelAssignments(latest).filter(
+          (entry) => !(stagePose === "throne" && entry.slot === "mount")
+        );
+        const hasLoadedGlbPart =
+          rig.sockets.socket_torso.children.length > 0 ||
+          rig.sockets.socket_legs.children.length > 0 ||
+          rig.sockets.socket_cape.children.length > 0 ||
+          rig.sockets.socket_pedestal.children.length > 0 ||
+          rig.sockets.socket_head.children.some((child) => child !== rig.faceSlot) ||
+          rig.fitWrappers.handPropFit.children.length > 0 ||
+          rig.fitWrappers.backPropFit.children.length > 0 ||
+          rig.fitWrappers.petFit.children.length > 0;
+        if (expectedAssignments.length > 0 && !hasLoadedGlbPart) {
+          loadedModelKeyRef.current = "";
+          setWebglFailed(true);
+          return;
+        }
+        loadedModelKeyRef.current = modelSignature;
+        rig.stagePose = stagePose;
+        updateAvatarBodyProportions(rig, latest.bodyType);
+        updateAvatarFacialFeatures(rig, latest);
+        applyAvatarCombinationAndPose(rig, latest);
+        const latestFaceSig = `${stagePose}|${latest.eyeStyle}|${latest.browStyle}|${latest.noseStyle}|${latest.mouthStyle}|${latest.bodyType}`;
+        lastFaceKeyRef.current = latestFaceSig;
         clearGroupChildren(rig.auraSlot);
         const effectiveAura =
-          stagePose === "throne" && (!resolved.aura || resolved.aura === "none")
+          stagePose === "throne" && (!latest.aura || latest.aura === "none")
             ? "sun_motes"
-            : resolved.aura;
+            : latest.aura;
         const auraEffect = createAuraEffect(effectiveAura);
         if (auraEffect) {
           rig.auraSlot.add(auraEffect);
         }
-        lastAuraRef.current = resolved.aura;
-      }
-      applyAvatarMaterials(rig.root, resolved.colors);
-      if (renderer && scene && camera) {
-        renderer.render(scene, camera);
-      }
-      if (!hasSignaledReadyRef.current) {
-        hasSignaledReadyRef.current = true;
-        onReadyRef.current?.();
-      }
-      return;
-    }
-
-    lastModelKeyRef.current = modelSignature;
-    lastFaceKeyRef.current = faceSignature;
-    lastAuraRef.current = resolved.aura;
-
-    populateAvatarRig(rig, resolved, {
-      signal: controller.signal,
-      stagePose,
-    }).then(() => {
-      if (controller.signal.aborted) return;
-      if (renderer && scene && camera) {
-        renderer.render(scene, camera);
-      }
-      if (!hasSignaledReadyRef.current) {
-        hasSignaledReadyRef.current = true;
-        onReadyRef.current?.();
-      }
-    });
+        lastAuraRef.current = latest.aura;
+        applyAvatarMaterials(rig.root, latest.colors);
+        if (renderer && scene && camera) {
+          renderer.render(scene, camera);
+        }
+        if (!hasSignaledReadyRef.current) {
+          hasSignaledReadyRef.current = true;
+          onReadyRef.current?.();
+        }
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        loadedModelKeyRef.current = "";
+        console.warn("[avatar3d] Failed to populate avatar rig:", err);
+      });
 
     return () => {
       controller.abort();
     };
-  }, [webglFailed, resolved, modelSignature, faceSignature, stagePose]);
+  }, [webglFailed, modelSignature, stagePose, contextGeneration]);
+
+  // Fast in-place updates for colors, facial features, body proportions, and aura once models are loaded
+  useEffect(() => {
+    const rig = rigRef.current;
+    const renderer = rendererRef.current;
+    const scene = sceneRef.current;
+    const camera = cameraRef.current;
+    if (webglFailed || !rig) return;
+    if (loadedModelKeyRef.current !== modelSignature) return;
+
+    const faceChanged = lastFaceKeyRef.current !== faceSignature;
+    const auraChanged = lastAuraRef.current !== resolved.aura;
+
+    rig.stagePose = stagePose;
+    if (faceChanged) {
+      updateAvatarBodyProportions(rig, resolved.bodyType);
+      updateAvatarFacialFeatures(rig, resolved);
+      applyAvatarCombinationAndPose(rig, resolved);
+      lastFaceKeyRef.current = faceSignature;
+    }
+    if (auraChanged) {
+      clearGroupChildren(rig.auraSlot);
+      const effectiveAura =
+        stagePose === "throne" && (!resolved.aura || resolved.aura === "none")
+          ? "sun_motes"
+          : resolved.aura;
+      const auraEffect = createAuraEffect(effectiveAura);
+      if (auraEffect) {
+        rig.auraSlot.add(auraEffect);
+      }
+      lastAuraRef.current = resolved.aura;
+    }
+    applyAvatarMaterials(rig.root, resolved.colors);
+    if (renderer && scene && camera) {
+      renderer.render(scene, camera);
+    }
+    if (!hasSignaledReadyRef.current) {
+      hasSignaledReadyRef.current = true;
+      onReadyRef.current?.();
+    }
+  }, [webglFailed, resolved, modelSignature, faceSignature, stagePose, contextGeneration]);
 
   const computedFallbackSize =
     fallbackSize ?? (mode === "card" ? 84 : mode === "hero" ? 136 : 160);
