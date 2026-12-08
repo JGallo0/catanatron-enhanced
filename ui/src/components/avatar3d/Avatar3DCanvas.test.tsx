@@ -11,6 +11,7 @@ import {
   applyAvatarCombinationAndPose,
   clearAvatarGltfCache,
   composeAvatarScene,
+  createAvatarRig,
   createFacialFeaturesGroup,
   disposeObjectTree,
   updateAvatarAnimation,
@@ -154,6 +155,24 @@ function makeMockGlbScene(matName: string): { scene: THREE.Group } {
 }
 
 describe("Avatar3DCanvas", () => {
+  test("keeps the head and its accessories attached to the posed neck", () => {
+    const rig = createAvatarRig();
+    const neckBase = new THREE.Group();
+    neckBase.position.set(0, 1.44, 0.16);
+    neckBase.rotation.x = 0.2;
+    const neck = new THREE.Group();
+    neck.name = "neck_sculpt";
+    neckBase.add(neck);
+    rig.sockets.socket_torso.add(neckBase);
+
+    updateAvatarBodyProportions(rig, "sturdy");
+    updateAvatarAnimation(rig, 1.25);
+
+    const expected = neckBase.localToWorld(new THREE.Vector3(0, 0.02, 0));
+    const actual = rig.sockets.socket_head.getWorldPosition(new THREE.Vector3());
+    expect(actual.distanceTo(expected)).toBeLessThan(0.00001);
+    expect(rig.faceSlot.parent).toBe(rig.sockets.socket_head);
+  });
   const originalGetContext = HTMLCanvasElement.prototype.getContext;
   const originalResizeObserver = globalThis.ResizeObserver;
 
