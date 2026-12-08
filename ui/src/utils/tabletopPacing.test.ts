@@ -320,8 +320,8 @@ describe("tabletopPacing", () => {
       current_color: "RED",
       current_prompt: "PLAY_TURN",
     });
-    expect(getMultiplayerPollIntervalMs(peerHumanTurn, "BLUE", false)).toBe(250);
-    expect(getMultiplayerPollIntervalMs(peerHumanTurn, "BLUE", true)).toBe(1500);
+    expect(getMultiplayerPollIntervalMs(peerHumanTurn, "BLUE", false)).toBe(900);
+    expect(getMultiplayerPollIntervalMs(peerHumanTurn, "BLUE", true)).toBe(4000);
 
     const tradeResolving = makeGameState({
       colors: ["RED", "BLUE"],
@@ -330,7 +330,7 @@ describe("tabletopPacing", () => {
       current_prompt: "DECIDE_TRADE",
       is_resolving_trade: true,
     });
-    expect(getMultiplayerPollIntervalMs(tradeResolving, "BLUE", false)).toBe(250);
+    expect(getMultiplayerPollIntervalMs(tradeResolving, "BLUE", false)).toBe(900);
 
     const botTurn = makeGameState({
       colors: ["RED", "BLUE"],
@@ -338,7 +338,7 @@ describe("tabletopPacing", () => {
       current_color: "RED",
       current_prompt: "PLAY_TURN",
     });
-    expect(getMultiplayerPollIntervalMs(botTurn, "BLUE", false)).toBe(350);
+    expect(getMultiplayerPollIntervalMs(botTurn, "BLUE", false)).toBe(1100);
   });
 
   test("builds structured scannable spotlights for dev cards, builds, and suppresses redundant END_TURN/MOVE_ROBBER", () => {

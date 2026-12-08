@@ -279,4 +279,24 @@ describe("Bloco 5 turn order shuffle, takeover names and offline presence", () =
       })
     );
   });
+
+  test("getState and postAction never kick an online game into a fake offline bot game on HTTP 500", async () => {
+    const dbQuotaErr = Object.assign(new Error("Request failed with status code 500"), {
+      response: {
+        status: 500,
+        data: { description: "Your account or project has exceeded the quota." },
+      },
+    });
+    vi.spyOn(axios, "get").mockRejectedValueOnce(dbQuotaErr);
+    await expect(getState("online-uuid-999")).rejects.toThrow(/500/);
+
+    vi.spyOn(axios, "post").mockRejectedValueOnce(dbQuotaErr);
+    await expect(
+      postAction("online-uuid-999", ["BLUE", "ROLL", null])
+    ).rejects.toThrow(/500/);
+
+    // Must NOT have fabricated a phantom offline game in localStorage
+    const stored = JSON.parse(localStorage.getItem("catan_local_games_v1") || "{}");
+    expect(stored["online-uuid-999"]).toBeUndefined();
+  });
 });

@@ -40,7 +40,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, deferred, undefer
 from flask_sqlalchemy import SQLAlchemy
 from flask import abort
 
@@ -284,9 +284,9 @@ class StoredGame(Base):
     schema_version = Column(Integer, nullable=False)
     player_specs = Column(String, nullable=False)
     base_index = Column(Integer, nullable=False)
-    base_state = Column(String, nullable=False)
+    base_state = deferred(Column(String, nullable=False))
     head_index = Column(Integer, nullable=False)
-    head_state = Column(String, nullable=False)
+    head_state = deferred(Column(String, nullable=False))
     seat_metadata_json = Column(Text, nullable=True)
 
 
@@ -1037,8 +1037,10 @@ def get_disconnected_human_seats(
     """Report absent human seats without mutating their ownership."""
     if is_game_paused(game_id):
         return []
+    if db.session.get(StoredMatch, game_id) is not None:
+        return []
     stored = db.session.get(StoredGame, game_id)
-    if stored is None or _stored_game_is_finished(stored):
+    if stored is None:
         return []
     seat_meta = load_game_seat_metadata(stored)
     if not seat_meta or not is_multiplayer_game(stored, seat_meta):
@@ -1104,7 +1106,15 @@ def upsert_game_state(
 def get_game_state(game_id, state_index=None) -> Game | None:
     """Materialize a game at ``state_index``, or at its latest state."""
     session = db.session
-    stored = session.get(StoredGame, game_id)
+    if state_index is None:
+        stored = (
+            session.query(StoredGame)
+            .options(undefer(StoredGame.head_state))
+            .filter(StoredGame.uuid == game_id)
+            .first()
+        )
+    else:
+        stored = session.get(StoredGame, game_id)
     if stored is None:
         abort(404)
     if stored.schema_version != SCHEMA_VERSION:

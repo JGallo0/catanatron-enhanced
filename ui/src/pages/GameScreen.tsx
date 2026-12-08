@@ -231,13 +231,13 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
   const [pauseConfirmOpen, setPauseConfirmOpen] = useState(false);
   const [isPausing, setIsPausing] = useState(false);
   const [pauseError, setPauseError] = useState<string | null>(null);
-  const [stateLoadFailed, setStateLoadFailed] = useState(false);
   const [disconnectedColors, setDisconnectedColors] = useState<Color[]>([]);
   const [presenceUnavailable, setPresenceUnavailable] = useState(false);
-  const [stateLoadAttempt, setStateLoadAttempt] = useState(0);
   const [almanacOpen, setAlmanacOpen] = useState(false);
   const [isAbandoning, setIsAbandoning] = useState(false);
   const [isReclaiming, setIsReclaiming] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const hasAbandonedRef = useRef(false);
 
   const [spotlightToast, setSpotlightToast] =
@@ -652,18 +652,30 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
       return;
     }
 
-    let active = true;
-    setStateLoadFailed(false);
-    void getState(gameId, stateIndex as StateIndex).then(
-      (gameState) => {
-        if (active) dispatch({ type: ACTIONS.SET_GAME_STATE, data: gameState });
-      },
-      () => {
-        if (active) setStateLoadFailed(true);
+    let cancelled = false;
+    setLoadError(null);
+    (async () => {
+      try {
+        const gameState = await getState(gameId, stateIndex as StateIndex);
+        if (!cancelled) {
+          setLoadError(null);
+          dispatch({ type: ACTIONS.SET_GAME_STATE, data: gameState });
+        }
+      } catch (err: unknown) {
+        if (!cancelled) {
+          const msg =
+            (err as { response?: { data?: { description?: string } }; message?: string })
+              ?.response?.data?.description ||
+            (err as { message?: string })?.message ||
+            "Falha ao conectar ao servidor da partida.";
+          setLoadError(String(msg));
+        }
       }
-    );
-    return () => { active = false; };
-  }, [gameId, stateIndex, dispatch, stateLoadAttempt]);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [gameId, stateIndex, reloadNonce, dispatch]);
 
   // Adaptive, non-overlapping multiplayer polling (250ms during human turns/trades,
   // 350ms watching bots, 1500ms when tab is hidden) with lightweight ?since_index= fast-path
@@ -702,6 +714,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
     let cancelled = false;
     let timerId: ReturnType<typeof setTimeout> | null = null;
     let inFlight = false;
+    let consecutiveErrors = 0;
 
     const getDelayMs = () => {
       const current = gsRef.current;
@@ -764,12 +777,19 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
             }
           }
         }
+        consecutiveErrors = 0;
       } catch {
-        // ignore transient network errors
+        // Back off on server/DB errors so we never hammer a recovering database
+        consecutiveErrors = Math.min(consecutiveErrors + 1, 4);
       } finally {
         inFlight = false;
         if (!cancelled) {
-          scheduleNext(getDelayMs());
+          const baseDelay = getDelayMs();
+          const backoffDelay =
+            consecutiveErrors > 0
+              ? Math.min(10000, baseDelay * Math.pow(2, consecutiveErrors))
+              : baseDelay;
+          scheduleNext(backoffDelay);
         }
       }
     };
@@ -1646,14 +1666,50 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
     return (
       <main className="catan-game-screen">
         <OceanBackdrop />
-        {stateLoadFailed ? (
-          <div className="loader" role="alert">
-            <p>{t("Não foi possível carregar a partida. Tente reconectar à mesma mesa.", "Could not load the match. Try reconnecting to the same table.")}</p>
-            <button type="button" onClick={() => setStateLoadAttempt((value) => value + 1)}>
-              {t("Tentar novamente", "Try again")}
-            </button>
+        {loadError ? (
+          <div
+            role="alert"
+            style={{
+              position: "relative",
+              zIndex: 20,
+              margin: "auto",
+              maxWidth: 460,
+              padding: "24px 28px",
+              borderRadius: 16,
+              background: "rgba(15, 23, 42, 0.95)",
+              border: "1.5px solid rgba(248, 113, 113, 0.7)",
+              color: "#f8fafc",
+              textAlign: "center",
+              boxShadow: "0 18px 42px rgba(0, 0, 0, 0.75)",
+            }}
+          >
+            <h2 style={{ margin: "0 0 10px", fontSize: "1.15rem", color: "#fecaca" }}>
+              {t("Erro de conexão com o servidor", "Server Connection Error")}
+            </h2>
+            <p style={{ margin: "0 0 18px", fontSize: "0.86rem", color: "#cbd5e1", lineHeight: 1.45 }}>
+              {loadError}
+            </p>
+            <div style={{ display: "flex", gap: 10, justifyContent: "center" }}>
+              <Button
+                variant="contained"
+                color="warning"
+                onClick={() => setReloadNonce((n) => n + 1)}
+                sx={{ textTransform: "none", fontWeight: 700 }}
+              >
+                {t("Tentar Novamente", "Retry")}
+              </Button>
+              <Button
+                variant="outlined"
+                onClick={() => navigate("/")}
+                sx={{ color: "#e2e8f0", borderColor: "rgba(148,163,184,0.4)", textTransform: "none" }}
+              >
+                {t("Voltar ao Lobby", "Back to Lobby")}
+              </Button>
+            </div>
           </div>
-        ) : <GridLoader className="loader" color="#FACC15" size={80} />}
+        ) : (
+          <GridLoader className="loader" color="#FACC15" size={80} />
+        )}
       </main>
     );
   }
