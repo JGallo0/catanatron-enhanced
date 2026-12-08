@@ -1,0 +1,197 @@
+.stage-emote-bubble {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(210px, 92%);
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1.5px solid var(--emote-accent, #fbbf24);
+  box-shadow:
+    0 8px 22px rgba(0, 0, 0, 0.45),
+    0 0 18px color-mix(in srgb, var(--emote-accent, #fbbf24) 38%, transparent);
+  color: #f8fafc;
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: stageEmoteBubblePop 2.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+
+  &::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: -6px;
+    transform: translateX(-50%) rotate(45deg);
+    width: 10px;
+    height: 10px;
+    background: rgba(15, 23, 42, 0.92);
+    border-right: 1.5px solid var(--emote-accent, #fbbf24);
+    border-bottom: 1.5px solid var(--emote-accent, #fbbf24);
+  }
+
+  &--compact {
+    font-size: 0.72rem;
+    padding: 5px 10px;
+  }
+
+  &__emoji {
+    font-size: 1rem;
+    line-height: 1;
+  }
+
+  &__text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+@keyframes stageEmoteBubblePop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 10px) scale(0.76);
+  }
+  12% {
+    opacity: 1;
+    transform: translate(-50%, -2px) scale(1.04);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  84% {
+    opacity: 1;
+    transform: translate(-50%, -4px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -14px) scale(0.94);
+  }
+}
+
+.stage-emote-bar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(10, 18, 34, 0.78);
+  border: 1px solid rgba(251, 191, 36, 0.3);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+
+  &--victory {
+    margin: 0 auto 8px;
+  }
+
+  &__meta {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  &__live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: #cbd5e1;
+    background: rgba(148, 163, 184, 0.16);
+    border: 1px solid rgba(148, 163, 184, 0.28);
+
+    &--online {
+      color: #86efac;
+      background: rgba(34, 197, 94, 0.16);
+      border-color: rgba(74, 222, 128, 0.42);
+    }
+  }
+
+  &__live-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+    box-shadow: 0 0 8px currentColor;
+  }
+
+  &__buttons {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+  }
+
+  &__btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(30, 41, 59, 0.72);
+    color: #f8fafc;
+    font-size: 0.76rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition:
+      transform 140ms ease,
+      border-color 140ms ease,
+      background 140ms ease,
+      opacity 140ms ease;
+
+    &:hover:not(:disabled) {
+      transform: translateY(-1px) scale(1.03);
+      border-color: var(--emote-accent, #fbbf24);
+      background: color-mix(
+        in srgb,
+        var(--emote-accent, #fbbf24) 22%,
+        rgba(15, 23, 42, 0.9)
+      );
+    }
+
+    &:active:not(:disabled) {
+      transform: scale(0.96);
+    }
+
+    &:disabled {
+      opacity: 0.48;
+      cursor: not-allowed;
+    }
+  }
+
+  &__btn-emoji {
+    font-size: 0.96rem;
+    line-height: 1;
+  }
+
+  &__btn-label {
+    line-height: 1;
+  }
+}
+
+@media (max-width: 640px) {
+  .stage-emote-bar {
+    border-radius: 16px;
+    padding: 6px 8px;
+
+    &__btn-label {
+      display: none;
+    }
+
+    &__btn {
+      padding: 6px 9px;
+    }
+  }
+}
