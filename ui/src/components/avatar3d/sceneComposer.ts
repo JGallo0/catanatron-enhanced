@@ -358,8 +358,8 @@ function makeFaceTube(
 }
 
 function useNaturalistFace(): boolean {
-  return import.meta.env.DEV && typeof window !== "undefined" &&
-    new URLSearchParams(window.location.search).get("rosto") === "naturalista";
+  return import.meta.env.PROD || (typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("rosto") === "naturalista");
 }
 
 export function createFacialFeaturesGroup(
@@ -1676,9 +1676,9 @@ export function getResolvedModelAssignments(
       (slot === "backProp" && ["explorer_pack", "sheathed_sword", "imperial_shield"].includes(id)) ||
       (slot === "pet" && ["owl", "parrot", "falcon"].includes(id)) ||
       (slot === "pedestal" && ["stone_wood", "runic_gold", "obsidian_crown"].includes(id));
-    const useTailoredOutfit = import.meta.env.DEV && hasTailoredModel &&
-      typeof window !== "undefined" &&
-      new URLSearchParams(window.location.search).get("vestimenta") === "refinada";
+    const useTailoredOutfit = hasTailoredModel && (import.meta.env.PROD ||
+      (typeof window !== "undefined" &&
+      new URLSearchParams(window.location.search).get("vestimenta") === "refinada"));
     const modelPath = useTailoredOutfit
       ? item.modelPath.replace(/\.glb$/, "_tailored.glb")
       : useHairPreview || useHeadPreview || useBeardPreview
