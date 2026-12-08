@@ -17,6 +17,7 @@ import {
   resolveAvatarConfig,
 } from "../../config/avatarCatalog";
 import PlayerAvatar from "../PlayerAvatar";
+import AvatarStageBackdrop from "./AvatarStageBackdrop";
 import { applyAvatarMaterials } from "./materialTint";
 import {
   MOUNT_PROFILES,
@@ -185,8 +186,10 @@ export const Avatar3DCanvas = forwardRef<
   const effectiveBgMode =
     backgroundMode ?? (mode === "hero" ? "transparent" : "themed");
   const bgSwatches = useMemo(
-    () => getBackgroundSwatches(resolved.background),
-    [resolved.background]
+    () => resolved.background === "plain" && resolved.colors.background
+      ? { primary: resolved.colors.background, secondary: resolved.colors.background }
+      : getBackgroundSwatches(resolved.background),
+    [resolved.background, resolved.colors.background]
   );
 
   const [webglFailed, setWebglFailed] = useState(() => !isWebGLSupported());
@@ -500,6 +503,9 @@ export const Avatar3DCanvas = forwardRef<
       ? ({
           "--avatar-bg-primary": bgSwatches.primary,
           "--avatar-bg-secondary": bgSwatches.secondary,
+          ...(resolved.background === "plain"
+            ? { "--avatar-bg-edge": "color-mix(in srgb, var(--avatar-bg-primary), black 55%)" }
+            : {}),
         } as CSSProperties)
       : undefined;
 
@@ -516,6 +522,8 @@ export const Avatar3DCanvas = forwardRef<
         style={themedStyle}
         data-testid="avatar-3d-fallback"
       >
+        {effectiveBgMode === "themed" && resolved.background !== "plain" && <AvatarStageBackdrop theme={resolved.background} />}
+        <div className="avatar-3d-canvas__fallback-content">
         <PlayerAvatar
           config={resolved}
           username={username}
@@ -524,6 +532,7 @@ export const Avatar3DCanvas = forwardRef<
           onThrone={stagePose === "throne"}
           testId={fallbackTestId}
         />
+        </div>
       </div>
     );
   }
@@ -540,7 +549,9 @@ export const Avatar3DCanvas = forwardRef<
       )}
       style={themedStyle}
       data-testid="avatar-3d-canvas"
-    />
+    >
+      {effectiveBgMode === "themed" && resolved.background !== "plain" && <AvatarStageBackdrop theme={resolved.background} />}
+    </div>
   );
 });
 

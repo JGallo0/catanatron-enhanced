@@ -1,5 +1,6 @@
 .avatar-3d-canvas {
   position: relative;
+  isolation: isolate;
   width: 100%;
   height: 100%;
   display: flex;
@@ -8,7 +9,23 @@
   overflow: hidden;
   user-select: none;
 
+  &__backdrop {
+    position: absolute;
+    z-index: 0;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+
+  &__fallback-content {
+    position: relative;
+    z-index: 1;
+  }
+
   &__viewport {
+    position: relative;
+    z-index: 1;
     width: 100%;
     height: 100%;
     display: block;
@@ -32,7 +49,7 @@
     background: radial-gradient(
       circle at 50% 38%,
       var(--avatar-bg-primary, #0e4d7a) 0%,
-      var(--avatar-bg-secondary, #06213c) 82%
+      var(--avatar-bg-edge, var(--avatar-bg-secondary, #06213c)) 82%
     );
   }
 

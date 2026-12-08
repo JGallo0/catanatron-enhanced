@@ -20,6 +20,12 @@ afterEach(() => {
 });
 
 describe("avatarCatalog", () => {
+  test("preserves the selected simple background and its custom color", () => {
+    const sanitized = sanitizeAvatarConfig({ background: "plain", colors: { background: "#294c71" } });
+    const resolved = resolveAvatarConfig(sanitized, "marinheiro");
+    expect(resolved.background).toBe("plain");
+    expect(resolved.colors.background).toBe("#294c71");
+  });
   test("resolveAvatarConfig generates deterministic unlocked V2 defaults from username when raw config is empty", () => {
     const first = resolveAvatarConfig({}, "joao_gallo");
     const second = resolveAvatarConfig(undefined, "joao_gallo");

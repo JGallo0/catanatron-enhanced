@@ -152,6 +152,8 @@ export const COLOR_CHANNEL_CAMERA_FOCUS: Record<
   skin: "portrait",
   hair: "portrait",
   eyes: "portrait",
+  mouth: "portrait",
+  background: "full",
   outfitPrimary: "full",
   outfitSecondary: "full",
   outfitTrim: "full",
@@ -167,6 +169,7 @@ const COLOR_CHANNELS: ReadonlyArray<{
   { key: "skin", labelPt: "Pele", labelEn: "Skin" },
   { key: "hair", labelPt: "Cabelo / Barba", labelEn: "Hair / Beard" },
   { key: "eyes", labelPt: "Olhos", labelEn: "Eyes" },
+  { key: "mouth", labelPt: "Cor da boca", labelEn: "Lip Color" },
   { key: "outfitPrimary", labelPt: "Roupa Principal", labelEn: "Primary Outfit" },
   { key: "outfitSecondary", labelPt: "Secundária", labelEn: "Secondary" },
   { key: "outfitTrim", labelPt: "Detalhes / Metal", labelEn: "Trim / Metal" },
@@ -470,7 +473,8 @@ export default function AvatarStudioModal({
               reqWins === 1 ? t("Vitória", "Win") : t("Vitórias", "Wins")
             }`;
 
-            return (
+            const isPlainBackground = section.slot === "background" && entry.id === "plain";
+            const optionButton = (
               <button
                 key={`${entry.slot}:${entry.id}`}
                 type="button"
@@ -497,7 +501,9 @@ export default function AvatarStudioModal({
                   <span
                     className="avatar-option-btn__swatch"
                     style={{
-                      background: entry.secondarySwatch
+                      background: isPlainBackground && draftConfig.colors.background
+                        ? draftConfig.colors.background
+                        : entry.secondarySwatch
                         ? `linear-gradient(135deg, ${entry.swatch} 0%, ${entry.secondarySwatch} 100%)`
                         : entry.swatch,
                     }}
@@ -546,6 +552,25 @@ export default function AvatarStudioModal({
                   )}
                 </span>
               </button>
+            );
+            if (!isPlainBackground) return optionButton;
+            return (
+              <div key="background:plain" className="avatar-plain-background-card">
+                {optionButton}
+                <label className="avatar-plain-background-card__color">
+                  <span>{t("Cor do fundo", "Background color")}</span>
+                  <input
+                    type="color"
+                    className="avatar-color-row__picker"
+                    value={draftConfig.colors.background ?? "#294762"}
+                    onChange={(event) => {
+                      const color = event.currentTarget.value;
+                      setSlotValue("background", "plain");
+                      setColorField("background", color);
+                    }}
+                  />
+                </label>
+              </div>
             );
           })}
         </div>
@@ -684,8 +709,8 @@ export default function AvatarStudioModal({
             <div className="avatar-colors-list">
               {COLOR_CHANNELS.map((channel) => {
                 const label = language === "en" ? channel.labelEn : channel.labelPt;
-                const currentHex = draftConfig.colors[channel.key];
                 const swatches = AVATAR_COLOR_SWATCHES[channel.key];
+                const currentHex = draftConfig.colors[channel.key] ?? swatches[0].hex;
                 const isHighlighted =
                   (channel.key === "mount" && draftConfig.mount !== "none") ||
                   (channel.key === "backpack" &&

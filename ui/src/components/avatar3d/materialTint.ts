@@ -10,6 +10,7 @@ export const RESERVED_MATERIAL_COLOR_MAP: Record<string, keyof AvatarColors> = {
   mat_metal: "outfitTrim",
   mat_mount: "mount",
   mat_backpack: "backpack",
+  mat_lips: "mouth",
 };
 
 type ColorableMaterial =
