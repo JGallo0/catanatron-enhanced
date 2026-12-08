@@ -13,7 +13,7 @@ from catanatron.web.models import (
     get_game_state,
     get_leaderboard_bundle,
     get_user_stats,
-    maybe_promote_disconnected_seats,
+    get_disconnected_human_seats,
     promote_seat_to_bot,
     reclaim_seat_from_bot,
     record_completed_match,
@@ -56,13 +56,13 @@ def test_solo_game_never_auto_promotes_on_timeout(client):
         import time
 
         future = int(time.time()) + 300
-        promoted = maybe_promote_disconnected_seats(game_id, now=future)
+        promoted = get_disconnected_human_seats(game_id, now=future)
         assert promoted == []
         game = get_game_state(game_id)
         assert [p.is_bot for p in game.state.players].count(False) == 1
 
 
-def test_multiplayer_timeout_promotes_absent_peer_but_never_last_live_human(client):
+def test_multiplayer_timeout_preserves_human_seats_until_return(client):
     room_res = client.post(
         "/api/rooms",
         json={"host_name": "Ana", "players": ["HUMAN", "HUMAN"]},
@@ -94,36 +94,13 @@ def test_multiplayer_timeout_promotes_absent_peer_but_never_last_live_human(clie
         # Only RED stays alive; BLUE expires (+50s)
         t_ana_only = t0 + 50
         assert touch_seat_heartbeat(game_id, "RED", now=t_ana_only) is True
-        promoted = maybe_promote_disconnected_seats(game_id, now=t_ana_only)
+        promoted = get_disconnected_human_seats(game_id, now=t_ana_only)
         assert promoted == ["BLUE"]
 
-        stored = db.session.get(StoredGame, game_id)
-        meta = json.loads(stored.seat_metadata_json)
-        assert meta["BLUE"]["taken_over_by_bot"] is True
-        assert meta["BLUE"]["takeover_reason"] == "DISCONNECTED"
-        assert meta["BLUE"]["display_name"] == "Beto (Bot)"
-
         game = get_game_state(game_id)
-        blue_player = next(p for p in game.state.players if p.color == Color.BLUE)
-        assert blue_player.is_bot is True
-
-        # Now RED also expires (+120s), leaving zero live humans -> must NOT promote last human!
-        promoted_last = maybe_promote_disconnected_seats(game_id, now=t_ana_only + 120)
-        assert promoted_last == []
-        game_still = get_game_state(game_id)
-        red_player = next(p for p in game_still.state.players if p.color == Color.RED)
-        assert red_player.is_bot is False
-
-        # BLUE reclaims seat -> returns to HUMAN with original name
-        assert reclaim_seat_from_bot(game_id, "BLUE", now=t_ana_only + 130) is True
-        reclaimed_game = get_game_state(game_id)
-        blue_human = next(
-            p for p in reclaimed_game.state.players if p.color == Color.BLUE
-        )
-        assert blue_human.is_bot is False
-        meta_after = json.loads(db.session.get(StoredGame, game_id).seat_metadata_json)
-        assert meta_after["BLUE"]["taken_over_by_bot"] is False
-        assert meta_after["BLUE"]["display_name"] == "Beto"
+        assert not any(player.is_bot for player in game.state.players)
+        assert touch_seat_heartbeat(game_id, "BLUE", now=t_ana_only + 1)
+        assert get_disconnected_human_seats(game_id, now=t_ana_only + 1) == []
 
 
 def test_abandoned_taken_over_user_still_counts_in_ranking(client):
@@ -338,8 +315,17 @@ def test_heartbeat_abandon_and_reclaim_http_endpoints(client, monkeypatch):
     assert hb_alice.status_code == 200
     hb_payload = hb_alice.get_json()
     assert "seat_token" not in json.dumps(hb_payload)
-    assert "BLUE" in hb_payload["bot_colors"]
-    assert hb_payload["taken_over_colors"] == ["BLUE"]
+    assert hb_payload["disconnected_colors"] == ["BLUE"]
+    assert "BLUE" not in hb_payload["bot_colors"]
+    blocked = client.post(f"/api/games/{game_id}/actions", headers={"X-Seat-Token": alice_seat_token})
+    assert blocked.status_code == 409
+    assert blocked.get_json()["disconnected_colors"] == ["BLUE"]
+    voluntary = client.post(
+        f"/api/games/{game_id}/abandon", json={"color": "BLUE"},
+        headers={"X-Seat-Token": marcos_seat_token},
+    )
+    assert voluntary.status_code == 200
+    assert hb_payload["taken_over_colors"] == []
 
     # Enriched view hides seat_token and preserves Marcos (Bot) + Marcos original avatar
     view = client.get(f"/api/games/{game_id}/states/latest").get_json()
@@ -348,7 +334,7 @@ def test_heartbeat_abandon_and_reclaim_http_endpoints(client, monkeypatch):
     assert view["seat_avatars"]["BLUE"]["seat_kind"] == "BOT"
     assert view["seat_avatars"]["BLUE"]["avatar_config"]["hat"] == "explorer"
     assert view["seat_takeover"]["BLUE"]["taken_over"] is True
-    assert view["seat_takeover"]["BLUE"]["reason"] == "DISCONNECTED"
+    assert view["seat_takeover"]["BLUE"]["reason"] == "ABANDONED"
 
     # Reclaim rejected without token/auth, allowed with Marcos seat_token
     unauth = client.post(f"/api/games/{game_id}/reclaim", json={"color": "BLUE"})

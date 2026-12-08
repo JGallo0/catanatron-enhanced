@@ -1749,3 +1749,19 @@ main.catan-game-screen {
     }
   }
 }
+.game-connection-notice {
+  position: absolute;
+  z-index: 20;
+  top: 25%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(90%, 32rem);
+  padding: 0.65rem 1rem;
+  border: 1px solid #e9b94f;
+  border-radius: 0.65rem;
+  background: #172030;
+  color: #fff3cf;
+  text-align: center;
+  pointer-events: none;
+}

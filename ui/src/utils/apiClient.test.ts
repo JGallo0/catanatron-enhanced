@@ -10,6 +10,8 @@ import {
   getLeaderboard,
   getMatchHistory,
   getRoom,
+  getState,
+  postAction,
   getSavedAccount,
   leaveRoom,
   listActiveRooms,
@@ -629,6 +631,26 @@ describe("local match history and leaderboard calculations", () => {
 });
 
 describe("multiplayer room closing, leaving, ownership, and lifecycle", () => {
+  test("keeps an active online room visible through an outage without creating a substitute", async () => {
+    const room = { room_code: "ONLINE", status: "IN_PROGRESS", game_id: "remote-match", my_color: "RED" };
+    vi.spyOn(axios, "get")
+      .mockResolvedValueOnce({ data: { rooms: [room] } })
+      .mockRejectedValueOnce(new Error("Offline"))
+      .mockRejectedValueOnce(new Error("Offline"))
+      .mockResolvedValueOnce({ data: { rooms: [] } });
+    expect(await listActiveRooms("online-test-session")).toEqual([room]);
+    expect(await listActiveRooms("online-test-session")).toEqual([room]);
+    await expect(getRoom("ONLINE")).rejects.toThrow("indisponível");
+    expect(localListActiveRooms()).toEqual([]);
+    expect(await listActiveRooms("online-test-session")).toEqual([]);
+  });
+  test("keeps a remote game remote when its state or action requests fail", async () => {
+    const unavailable = new Error("Database temporarily unavailable");
+    vi.spyOn(axios, "get").mockRejectedValueOnce(unavailable);
+    vi.spyOn(axios, "post").mockRejectedValueOnce(unavailable);
+    await expect(getState("remote-match")).rejects.toThrow(unavailable.message);
+    await expect(postAction("remote-match")).rejects.toThrow(unavailable.message);
+  });
   beforeEach(() => {
     localStorage.clear();
   });

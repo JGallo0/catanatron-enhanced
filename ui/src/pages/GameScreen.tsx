@@ -231,6 +231,10 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
   const [pauseConfirmOpen, setPauseConfirmOpen] = useState(false);
   const [isPausing, setIsPausing] = useState(false);
   const [pauseError, setPauseError] = useState<string | null>(null);
+  const [stateLoadFailed, setStateLoadFailed] = useState(false);
+  const [disconnectedColors, setDisconnectedColors] = useState<Color[]>([]);
+  const [presenceUnavailable, setPresenceUnavailable] = useState(false);
+  const [stateLoadAttempt, setStateLoadAttempt] = useState(0);
   const [almanacOpen, setAlmanacOpen] = useState(false);
   const [isAbandoning, setIsAbandoning] = useState(false);
   const [isReclaiming, setIsReclaiming] = useState(false);
@@ -648,11 +652,18 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
       return;
     }
 
-    (async () => {
-      const gameState = await getState(gameId, stateIndex as StateIndex);
-      dispatch({ type: ACTIONS.SET_GAME_STATE, data: gameState });
-    })();
-  }, [gameId, stateIndex, dispatch]);
+    let active = true;
+    setStateLoadFailed(false);
+    void getState(gameId, stateIndex as StateIndex).then(
+      (gameState) => {
+        if (active) dispatch({ type: ACTIONS.SET_GAME_STATE, data: gameState });
+      },
+      () => {
+        if (active) setStateLoadFailed(true);
+      }
+    );
+    return () => { active = false; };
+  }, [gameId, stateIndex, dispatch, stateLoadAttempt]);
 
   // Adaptive, non-overlapping multiplayer polling (250ms during human turns/trades,
   // 350ms watching bots, 1500ms when tab is hidden) with lightweight ?since_index= fast-path
@@ -861,7 +872,9 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
       if (hasAbandonedRef.current) return;
       try {
         const res = await sendGameHeartbeat(gameId, mySeatColor);
+        setPresenceUnavailable(!res?.ok);
         if (!res?.ok) return;
+        setDisconnectedColors(res.disconnected_colors ?? []);
         const nextBotsKey = (res.bot_colors || []).join(",");
         const nextTakenKey = (res.taken_over_colors || []).join(",");
         const pausedChanged =
@@ -877,7 +890,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
           dispatch({ type: ACTIONS.SET_GAME_STATE, data: latest });
         }
       } catch {
-        // ignore transient network errors
+        setPresenceUnavailable(true);
       }
     }, 10_000);
 
@@ -1633,7 +1646,14 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
     return (
       <main className="catan-game-screen">
         <OceanBackdrop />
-        <GridLoader className="loader" color="#FACC15" size={80} />
+        {stateLoadFailed ? (
+          <div className="loader" role="alert">
+            <p>{t("Não foi possível carregar a partida. Tente reconectar à mesma mesa.", "Could not load the match. Try reconnecting to the same table.")}</p>
+            <button type="button" onClick={() => setStateLoadAttempt((value) => value + 1)}>
+              {t("Tentar novamente", "Try again")}
+            </button>
+          </div>
+        ) : <GridLoader className="loader" color="#FACC15" size={80} />}
       </main>
     );
   }
@@ -1656,6 +1676,17 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
         className="ocean-panorama-backdrop ocean-panorama-backdrop--room-floor"
         aria-hidden="true"
       />
+
+      {!replayMode && !hasWinningColor && (presenceUnavailable || disconnectedColors.length > 0) && (
+        <div className="game-connection-notice" role="status">
+          {presenceUnavailable
+            ? t("Conexão com a mesa indisponível. Tentando reconectar.", "Connection to the table lost. Reconnecting.")
+            : t(
+                `Aguardando o retorno de ${disconnectedColors.map((color) => gs.seat_names?.[color] ?? colorMeta[color].label).join(", ")}.`,
+                `Waiting for ${disconnectedColors.map((color) => gs.seat_names?.[color] ?? color).join(", ")} to return.`
+              )}
+        </div>
+      )}
 
       {/* Fullscreen Board + Tabletop Canvas (Zoom In/Out scales table, board, and dice inside the box together) */}
       <ZoomableBoard
