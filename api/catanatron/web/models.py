@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 
 from catanatron.game import Game
 from catanatron.models.map import TOURNAMENT_MAP, build_map
-from catanatron.models.player import Color
+from catanatron.models.player import Color, SimplePlayer
 from catanatron.registry import REGISTRY, SpecError
 from catanatron.serialization import (
     SCHEMA_VERSION,
@@ -1529,21 +1529,34 @@ def _recover_room_after_longest_road_fix(conn, room_code: str = "NWL2ZD") -> boo
         ),
         {"gid": game_id, "start_idx": int(base_index), "end_idx": int(head_index)},
     ).fetchall()
-    if len(action_rows) != int(head_index) - int(base_index):
-        return False
 
     try:
         base_doc = json.loads(base_state_raw)
         old_head_doc = json.loads(head_state_raw)
         specs = json.loads(player_specs_raw)
         colors = [Color[c] for c in base_doc["colors"]]
-        players = [REGISTRY.build(spec, color) for spec, color in zip(specs, colors)]
+        # Use SimplePlayer so startup recovery works before api.py registers web/bot specs.
+        players = [SimplePlayer(color) for color in colors]
         game = state_from_json(base_doc, players)
         game.id = game_id
-        for (payload_raw,) in action_rows:
-            record = action_record_from_json(json.loads(payload_raw))
+        if len(action_rows) == int(head_index) - int(base_index):
+            serialized_records = [json.loads(payload_raw) for (payload_raw,) in action_rows]
+        else:
+            all_records = old_head_doc.get("action_records") or []
+            if len(all_records) < int(head_index):
+                return False
+            serialized_records = all_records[int(base_index) : int(head_index)]
+        for raw_rec in serialized_records:
+            record = action_record_from_json(raw_rec)
             game.execute(record.action, validate_action=False, action_record=record)
     except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception(
+            "Failed to replay room %s (%s) during Longest Road recovery",
+            room_code,
+            game_id,
+        )
         return False
 
     # Only undo match completion if the corrected engine confirms the game has NOT been won yet.
