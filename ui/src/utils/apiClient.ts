@@ -1232,6 +1232,17 @@ export type PollStateOptions = {
   isPaused?: boolean;
 };
 
+function hasStoredLocalGame(gameId: string): boolean {
+  try {
+    const raw = localStorage.getItem("catan_local_games_v1");
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    return Boolean(parsed && typeof parsed === "object" && gameId in parsed);
+  } catch {
+    return false;
+  }
+}
+
 export async function getState(
   gameId: string,
   stateIndex?: StateIndex
@@ -1307,9 +1318,17 @@ export async function getState(
     if (pollOptions?.sinceIndex !== undefined) {
       throw err;
     }
-    // Fallback to local engine if backend state not found
+    // Never silently drop an online match into a freshly generated offline bot game.
+    // Only fall back to localEngine when that exact gameId already exists locally.
+    if (hasStoredLocalGame(gameId)) {
+      return localGetState(gameId, stateIndex);
+    }
+    throw err;
   }
-  return localGetState(gameId, stateIndex);
+  if (hasStoredLocalGame(gameId)) {
+    return localGetState(gameId, stateIndex);
+  }
+  throw new Error("Resposta inválida do servidor ao carregar a partida.");
 }
 
 /** action=undefined means bot action */
@@ -1342,13 +1361,15 @@ export async function postAction(
       return response.data;
     }
   } catch (err) {
-    try {
-      return await localPostAction(gameId, action, options);
-    } catch {
-      throw err;
+    if (hasStoredLocalGame(gameId)) {
+      return localPostAction(gameId, action, options);
     }
+    throw err;
   }
-  return localPostAction(gameId, action, options);
+  if (hasStoredLocalGame(gameId)) {
+    return localPostAction(gameId, action, options);
+  }
+  throw new Error("Resposta inválida do servidor ao enviar jogada.");
 }
 
 export async function sendGameHeartbeat(
