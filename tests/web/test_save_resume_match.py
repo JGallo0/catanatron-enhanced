@@ -6,7 +6,7 @@ from catanatron.web import create_app
 from catanatron.web.models import (
     TAKEOVER_TIMEOUT_SECONDS,
     db,
-    maybe_promote_disconnected_seats,
+    get_disconnected_human_seats,
 )
 
 
@@ -111,11 +111,11 @@ def test_any_human_can_pause_and_save_blocks_actions_and_prevents_takeover(clien
     )
     assert r_hb.status_code == 200
     assert r_hb.get_json()["is_paused"] is True
-    assert r_hb.get_json()["promoted_colors"] == []
+    assert r_hb.get_json()["disconnected_colors"] == []
 
-    # Even far in the future, maybe_promote_disconnected_seats does nothing while paused
+    # Even far in the future, get_disconnected_human_seats does nothing while paused
     with client.application.app_context():
-        promoted = maybe_promote_disconnected_seats(
+        promoted = get_disconnected_human_seats(
             game_id, now=int(time.time()) + TAKEOVER_TIMEOUT_SECONDS * 10
         )
         assert promoted == []

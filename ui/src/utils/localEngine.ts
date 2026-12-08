@@ -4237,12 +4237,16 @@ export function localCreateRoom(options: {
 
 export function localGetRoom(
   roomCode: string,
-  token?: string | null
+  token?: string | null,
+  { existingOnly = false }: { existingOnly?: boolean } = {}
 ): RoomState {
   const code = roomCode.trim().toUpperCase();
   const rooms = loadRoomsMap();
   let stored = rooms[code];
   if (!stored) {
+    if (existingOnly) {
+      throw new Error("A sala online está indisponível no momento.");
+    }
     if (isRoomClosedLocally(code)) {
       throw makeRoomHttpError(404, "Esta sala foi encerrada ou não existe mais.");
     }

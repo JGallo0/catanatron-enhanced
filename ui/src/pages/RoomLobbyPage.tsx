@@ -128,6 +128,7 @@ export default function RoomLobbyPage() {
       const data = await getRoom(roomCode, getStoredToken(roomCode));
       if (startEpoch !== roomEpochRef.current) return;
       setRoom(data);
+      setError(null);
       if (data.status === "IN_PROGRESS" && data.game_id) {
         saveGameSeat(data.game_id, data.my_color);
         saveGameRoomCode(data.game_id, data.room_code);
@@ -142,7 +143,9 @@ export default function RoomLobbyPage() {
       }
       setError(
         err?.response?.data?.description ||
-          t("Sala não encontrada ou encerrada.", "Room not found or closed.")
+          (err?.response?.status === 404 || err?.response?.status === 410
+            ? t("Sala não encontrada ou encerrada.", "Room not found or closed.")
+            : t("A sala está temporariamente indisponível. Tentando reconectar.", "The room is temporarily unavailable. Reconnecting."))
       );
     }
   }, [roomCode, roomGone, closingRoom, navigate, t]);

@@ -51,7 +51,7 @@ from catanatron.web.models import (
     list_game_messages,
     load_game_seat_metadata,
     login_with_google_claims,
-    maybe_promote_disconnected_seats,
+    get_disconnected_human_seats,
     normalize_bot_difficulty,
     normalize_bot_speed,
     pause_game,
@@ -1299,7 +1299,7 @@ def game_heartbeat_endpoint(game_id: str):
     if caller_color is not None:
         touch_seat_heartbeat(game_id, caller_color)
 
-    promoted = maybe_promote_disconnected_seats(game_id)
+    disconnected = get_disconnected_human_seats(game_id)
     fresh_stored = db.session.get(StoredGame, game_id)
     fresh_meta = load_game_seat_metadata(fresh_stored) if fresh_stored is not None else {}
     bot_colors = [
@@ -1318,7 +1318,7 @@ def game_heartbeat_endpoint(game_id: str):
             "bot_colors": bot_colors,
             "taken_over_colors": taken_over_colors,
             "my_seat_taken_over": my_seat_taken_over,
-            "promoted_colors": promoted,
+            "disconnected_colors": disconnected,
             "is_paused": is_game_paused(game_id),
         }
     )
@@ -1476,9 +1476,8 @@ def get_game_endpoint(game_id, state_index):
         else None
     )
     if parsed_state_index is None:
-        promoted = maybe_promote_disconnected_seats(game_id)
         raw_since = request.args.get("since_index")
-        if raw_since is not None and not promoted:
+        if raw_since is not None:
             try:
                 since_idx = int(raw_since)
             except ValueError:
@@ -1556,7 +1555,12 @@ def post_action_endpoint(game_id):
             if verified_color:
                 touch_seat_heartbeat(game_id, verified_color)
 
-    maybe_promote_disconnected_seats(game_id)
+    disconnected = get_disconnected_human_seats(game_id)
+    if disconnected:
+        return jsonify({
+            "description": "Aguardando o retorno dos jogadores desconectados.",
+            "disconnected_colors": disconnected,
+        }), 409
     game = get_game_state(game_id)
     if game is None:
         abort(404, description="Resource not found")

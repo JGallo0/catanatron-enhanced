@@ -995,12 +995,12 @@ def resume_room_game(
     return room, room.game_id
 
 
-def maybe_promote_disconnected_seats(
+def get_disconnected_human_seats(
     game_id: str,
     now: int | None = None,
     timeout_seconds: int = TAKEOVER_TIMEOUT_SECONDS,
 ) -> list[str]:
-    """Lazily promote timed-out multiplayer seats only when >= 1 live human remains online."""
+    """Report absent human seats without mutating their ownership."""
     if is_game_paused(game_id):
         return []
     stored = db.session.get(StoredGame, game_id)
@@ -1017,36 +1017,10 @@ def maybe_promote_disconnected_seats(
         if str(m.get("original_player_key") or m.get("player_key") or "") == "HUMAN"
         and not m.get("taken_over_by_bot")
     ]
-    live_humans = [
-        c
-        for c in active_humans
-        if (ts - int(seat_meta[c].get("last_seen_at") or ts)) < timeout_seconds
+    return [
+        color for color in active_humans
+        if ts - int(seat_meta[color].get("last_seen_at") or ts) >= timeout_seconds
     ]
-    stale_humans = [
-        c
-        for c in active_humans
-        if (ts - int(seat_meta[c].get("last_seen_at") or ts)) >= timeout_seconds
-    ]
-    if not live_humans or not stale_humans:
-        return []
-
-    doc = json.loads(stored.head_state)
-    colors = doc.get("colors", [])
-    specs = json.loads(stored.player_specs)
-    promoted: list[str] = []
-    for col in stale_humans:
-        if col not in colors:
-            continue
-        idx = colors.index(col)
-        specs[idx] = TAKEOVER_BOT_SPEC
-        _apply_takeover_to_seat(seat_meta[col], reason="DISCONNECTED", now=ts)
-        promoted.append(col)
-
-    if promoted:
-        stored.player_specs = json.dumps(specs)
-        stored.seat_metadata_json = json.dumps(seat_meta)
-        db.session.commit()
-    return promoted
 
 
 def upsert_game_state(

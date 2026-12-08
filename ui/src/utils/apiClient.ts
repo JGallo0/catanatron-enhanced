@@ -738,12 +738,15 @@ function isAuthoritativeHttpError(err: any): boolean {
   );
 }
 
+const lastOnlineRoomList = new Map<string, RoomState[]>();
+
 export async function listActiveRooms(
   token?: string | null
 ): Promise<RoomState[]> {
   const acct = getSavedAccount();
   const resolvedToken = token ?? acct?.auth_token ?? undefined;
   const roomTokens = getAllStoredRoomTokens();
+  const identity = JSON.stringify([resolvedToken ?? null, roomTokens]);
   try {
     const response = await axios.get<{ rooms: RoomState[] }>(
       `${API_URL}/api/rooms`,
@@ -758,6 +761,7 @@ export async function listActiveRooms(
       }
     );
     if (response.data && Array.isArray(response.data.rooms)) {
+      lastOnlineRoomList.set(identity, response.data.rooms);
       const localRooms = localListActiveRooms(resolvedToken);
       const remoteCodes = new Set(response.data.rooms.map((r) => r.room_code));
       return [
@@ -768,7 +772,14 @@ export async function listActiveRooms(
   } catch {
     // Fallback to local rooms
   }
-  return localListActiveRooms(resolvedToken);
+  const localRooms = localListActiveRooms(resolvedToken);
+  const localCodes = new Set(localRooms.map((room) => room.room_code));
+  const recentRooms = lastOnlineRoomList.get(identity) ?? [];
+  return [
+    ...recentRooms.filter((room) =>
+      !isRoomClosedLocally(room.room_code) && !localCodes.has(room.room_code)),
+    ...localRooms,
+  ];
 }
 
 export async function createRoom(options: {
@@ -864,7 +875,7 @@ export async function getRoom(
       throw err;
     }
   }
-  return localGetRoom(cleanCode, resolvedToken);
+  return localGetRoom(cleanCode, resolvedToken, { existingOnly: true });
 }
 
 export async function joinRoom(
@@ -1264,52 +1275,45 @@ export async function getState(
     }
     return local;
   }
-  try {
-    const params: Record<string, string | number | undefined> = {
-      ...viewParams(),
-    };
-    if (stateIndex === "latest") {
-      params._t = Date.now();
-      if (pollOptions?.sinceIndex !== undefined) {
-        params.since_index = pollOptions.sinceIndex;
-      }
-      if (pollOptions?.takenOverColors !== undefined) {
-        params.taken = [...pollOptions.takenOverColors].sort().join(",");
-      }
-      if (pollOptions?.isPaused !== undefined) {
-        params.paused = pollOptions.isPaused ? "1" : "0";
-      }
-    }
-    const response = await axios.get(
-      `${API_URL}/api/games/${gameId}/states/${stateIndex}`,
-      { params }
-    );
-    if (
-      stateIndex === "latest" &&
-      pollOptions?.sinceIndex !== undefined &&
-      response.data &&
-      typeof response.data === "object" &&
-      response.data.unchanged === true
-    ) {
-      return null;
-    }
-    if (
-      response.data &&
-      typeof response.data === "object" &&
-      Array.isArray(response.data.tiles)
-    ) {
-      if (response.data.room_code) {
-        saveGameRoomCode(gameId, response.data.room_code);
-      }
-      return response.data;
-    }
-  } catch (err) {
+  const params: Record<string, string | number | undefined> = {
+    ...viewParams(),
+  };
+  if (stateIndex === "latest") {
+    params._t = Date.now();
     if (pollOptions?.sinceIndex !== undefined) {
-      throw err;
+      params.since_index = pollOptions.sinceIndex;
     }
-    // Fallback to local engine if backend state not found
+    if (pollOptions?.takenOverColors !== undefined) {
+      params.taken = [...pollOptions.takenOverColors].sort().join(",");
+    }
+    if (pollOptions?.isPaused !== undefined) {
+      params.paused = pollOptions.isPaused ? "1" : "0";
+    }
   }
-  return localGetState(gameId, stateIndex);
+  const response = await axios.get(
+    `${API_URL}/api/games/${gameId}/states/${stateIndex}`,
+    { params }
+  );
+  if (
+    stateIndex === "latest" &&
+    pollOptions?.sinceIndex !== undefined &&
+    response.data &&
+    typeof response.data === "object" &&
+    response.data.unchanged === true
+  ) {
+    return null;
+  }
+  if (
+    response.data &&
+    typeof response.data === "object" &&
+    Array.isArray(response.data.tiles)
+  ) {
+    if (response.data.room_code) {
+      saveGameRoomCode(gameId, response.data.room_code);
+    }
+    return response.data;
+  }
+  throw new Error("O servidor não retornou um estado válido para esta partida.");
 }
 
 /** action=undefined means bot action */
@@ -1321,34 +1325,26 @@ export async function postAction(
   if (gameId.startsWith("local-")) {
     return localPostAction(gameId, action, options);
   }
-  try {
-    const params = {
-      ...viewParams(),
-      ...(options?.botOnly ? { bot_only: "1" } : {}),
-    };
-    const response = await axios.post<GameState>(
-      `${API_URL}/api/games/${gameId}/actions`,
-      action,
-      { params, headers: presenceHeaders(gameId) }
-    );
-    if (
-      response.data &&
-      typeof response.data === "object" &&
-      Array.isArray(response.data.tiles)
-    ) {
-      if (response.data.room_code) {
-        saveGameRoomCode(gameId, response.data.room_code);
-      }
-      return response.data;
+  const params = {
+    ...viewParams(),
+    ...(options?.botOnly ? { bot_only: "1" } : {}),
+  };
+  const response = await axios.post<GameState>(
+    `${API_URL}/api/games/${gameId}/actions`,
+    action,
+    { params, headers: presenceHeaders(gameId) }
+  );
+  if (
+    response.data &&
+    typeof response.data === "object" &&
+    Array.isArray(response.data.tiles)
+  ) {
+    if (response.data.room_code) {
+      saveGameRoomCode(gameId, response.data.room_code);
     }
-  } catch (err) {
-    try {
-      return await localPostAction(gameId, action, options);
-    } catch {
-      throw err;
-    }
+    return response.data;
   }
-  return localPostAction(gameId, action, options);
+  throw new Error("O servidor não confirmou o estado da partida após a jogada.");
 }
 
 export async function sendGameHeartbeat(
@@ -1359,6 +1355,7 @@ export async function sendGameHeartbeat(
   bot_colors: Color[];
   taken_over_colors: Color[];
   my_seat_taken_over: boolean;
+  disconnected_colors?: Color[];
   is_paused?: boolean;
 }> {
   if (gameId.startsWith("local-")) {
