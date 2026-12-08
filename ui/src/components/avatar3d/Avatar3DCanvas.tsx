@@ -20,6 +20,13 @@ import PlayerAvatar from "../PlayerAvatar";
 import AvatarStageBackdrop from "./AvatarStageBackdrop";
 import { applyAvatarMaterials } from "./materialTint";
 import {
+  applyRigEmoteAnimation,
+  createEmoteBurstEffect,
+  updateEmoteBurstEffect,
+  type ActiveRigEmote,
+} from "./emoteAnimator";
+import { STAGE_EMOTE_MAP, type StageEmoteId } from "../../utils/stageEmotes";
+import {
   MOUNT_PROFILES,
   applyAvatarCombinationAndPose,
   clearAvatarGltfCache,
@@ -54,6 +61,9 @@ export type Avatar3DCanvasProps = {
   fallbackSize?: number;
   fallbackTestId?: string | null;
   onReady?: () => void;
+  activeEmote?: { id: StageEmoteId; nonce: number } | null;
+  syncedAngles?: { yaw: number; pitch: number; ts?: number } | null;
+  onOrbitChange?: (angles: { yaw: number; pitch: number }) => void;
 };
 
 const CAMERA_PRESETS = {
@@ -180,6 +190,9 @@ export const Avatar3DCanvas = forwardRef<
     fallbackSize,
     fallbackTestId = "player-avatar",
     onReady,
+    activeEmote = null,
+    syncedAngles = null,
+    onOrbitChange,
   },
   ref
 ) {
@@ -209,8 +222,16 @@ export const Avatar3DCanvas = forwardRef<
   const rigRef = useRef<AvatarRigInstance | null>(null);
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
+  const onOrbitChangeRef = useRef(onOrbitChange);
+  onOrbitChangeRef.current = onOrbitChange;
   const latestResolvedRef = useRef(resolved);
   latestResolvedRef.current = resolved;
+
+  const activeRigEmoteRef = useRef<ActiveRigEmote | null>(null);
+  const emoteBurstGroupRef = useRef<THREE.Group | null>(null);
+  const lastEmoteNonceRef = useRef<number>(-1);
+  const syncedAnglesRef = useRef<{ yaw: number; pitch: number } | null>(null);
+  const isLocalDraggingRef = useRef<boolean>(false);
 
   const loadedModelKeyRef = useRef<string>("");
   const lastFaceKeyRef = useRef<string>("");
@@ -421,13 +442,96 @@ export const Avatar3DCanvas = forwardRef<
         : null;
     resizeObserver?.observe(container);
 
+    const controlsWithEvents = controls as OrbitControls & {
+      addEventListener?: (type: string, listener: () => void) => void;
+      removeEventListener?: (type: string, listener: () => void) => void;
+    };
+    const emitCurrentOrbitAngles = () => {
+      if (!onOrbitChangeRef.current) return;
+      const offset = new THREE.Vector3().subVectors(
+        camera.position,
+        controls.target
+      );
+      if (offset.lengthSq() < 1e-6) return;
+      const spherical = new THREE.Spherical().setFromVector3(offset);
+      onOrbitChangeRef.current({
+        yaw: spherical.theta,
+        pitch: spherical.phi,
+      });
+    };
+    const handleControlStart = () => {
+      isLocalDraggingRef.current = true;
+      syncedAnglesRef.current = null;
+    };
+    const handleControlChange = () => {
+      if (isLocalDraggingRef.current) {
+        emitCurrentOrbitAngles();
+      }
+    };
+    const handleControlEnd = () => {
+      if (isLocalDraggingRef.current) {
+        emitCurrentOrbitAngles();
+        isLocalDraggingRef.current = false;
+      }
+    };
+    controlsWithEvents.addEventListener?.("start", handleControlStart);
+    controlsWithEvents.addEventListener?.("change", handleControlChange);
+    controlsWithEvents.addEventListener?.("end", handleControlEnd);
+
     let rafId = 0;
     const startMs = performance.now();
+    const syncOffsetVec = new THREE.Vector3();
+    const syncSpherical = new THREE.Spherical();
     const animate = (nowMs: number) => {
       rafId = requestAnimationFrame(animate);
       const elapsedSeconds = (nowMs - startMs) / 1000;
       updateAvatarAnimation(rig, elapsedSeconds);
-      if (controls.enabled) {
+      if (activeRigEmoteRef.current) {
+        const currentEmote = activeRigEmoteRef.current;
+        const stillActive = applyRigEmoteAnimation(rig, currentEmote, nowMs);
+        const burst = emoteBurstGroupRef.current;
+        if (stillActive) {
+          if (burst) {
+            const eMs = Math.max(0, nowMs - currentEmote.startedAtMs);
+            updateEmoteBurstEffect(
+              burst,
+              eMs / 1000,
+              Math.min(1, eMs / currentEmote.durationMs)
+            );
+          }
+        } else {
+          if (burst) {
+            burst.parent?.remove(burst);
+            disposeObjectTree(burst);
+            emoteBurstGroupRef.current = null;
+          }
+          activeRigEmoteRef.current = null;
+        }
+      }
+      if (syncedAnglesRef.current && !isLocalDraggingRef.current) {
+        const targetAngles = syncedAnglesRef.current;
+        syncOffsetVec.subVectors(camera.position, controls.target);
+        if (syncOffsetVec.lengthSq() > 1e-6) {
+          syncSpherical.setFromVector3(syncOffsetVec);
+          const yawDiff = Math.atan2(
+            Math.sin(targetAngles.yaw - syncSpherical.theta),
+            Math.cos(targetAngles.yaw - syncSpherical.theta)
+          );
+          const pitchDiff = targetAngles.pitch - syncSpherical.phi;
+          if (Math.abs(yawDiff) < 0.002 && Math.abs(pitchDiff) < 0.002) {
+            syncSpherical.theta = targetAngles.yaw;
+            syncSpherical.phi = targetAngles.pitch;
+            syncedAnglesRef.current = null;
+          } else {
+            syncSpherical.theta += yawDiff * 0.22;
+            syncSpherical.phi += pitchDiff * 0.22;
+          }
+          syncSpherical.makeSafe();
+          syncOffsetVec.setFromSpherical(syncSpherical);
+          camera.position.copy(controls.target).add(syncOffsetVec);
+          camera.lookAt(controls.target);
+        }
+      } else if (controls.enabled) {
         controls.update();
       }
       renderer.render(scene, camera);
@@ -436,6 +540,9 @@ export const Avatar3DCanvas = forwardRef<
 
     return () => {
       if (contextLostTimer) clearTimeout(contextLostTimer);
+      controlsWithEvents.removeEventListener?.("start", handleControlStart);
+      controlsWithEvents.removeEventListener?.("change", handleControlChange);
+      controlsWithEvents.removeEventListener?.("end", handleControlEnd);
       renderer.domElement.removeEventListener(
         "webglcontextlost",
         handleContextLost
@@ -446,6 +553,12 @@ export const Avatar3DCanvas = forwardRef<
       );
       cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
+      if (emoteBurstGroupRef.current) {
+        emoteBurstGroupRef.current.parent?.remove(emoteBurstGroupRef.current);
+        disposeObjectTree(emoteBurstGroupRef.current);
+        emoteBurstGroupRef.current = null;
+      }
+      activeRigEmoteRef.current = null;
       controls.dispose();
       disposeObjectTree(rig.root);
       disposeObjectTree(lights);
@@ -475,6 +588,44 @@ export const Avatar3DCanvas = forwardRef<
     controls.enableZoom = interactive && mode === "studio";
     applyCameraPreset(camera, controls, cameraFocus, resolved.mount, stagePose);
   }, [cameraFocus, interactive, mode, resolved.mount, stagePose, contextGeneration]);
+
+  // Apply remote synced camera orbit angles smoothly when received over Realtime
+  useEffect(() => {
+    if (!syncedAngles) return;
+    if (isLocalDraggingRef.current) return;
+    syncedAnglesRef.current = {
+      yaw: syncedAngles.yaw,
+      pitch: syncedAngles.pitch,
+    };
+  }, [syncedAngles?.yaw, syncedAngles?.pitch, syncedAngles?.ts]);
+
+  // Trigger 3D emote animation + particle burst when activeEmote nonce increments
+  useEffect(() => {
+    if (!activeEmote) return;
+    if (activeEmote.nonce === lastEmoteNonceRef.current) return;
+    lastEmoteNonceRef.current = activeEmote.nonce;
+
+    const def = STAGE_EMOTE_MAP[activeEmote.id];
+    if (!def) return;
+
+    activeRigEmoteRef.current = {
+      id: activeEmote.id,
+      startedAtMs: performance.now(),
+      durationMs: def.durationMs,
+    };
+
+    const rig = rigRef.current;
+    if (rig && !webglFailed) {
+      if (emoteBurstGroupRef.current) {
+        emoteBurstGroupRef.current.parent?.remove(emoteBurstGroupRef.current);
+        disposeObjectTree(emoteBurstGroupRef.current);
+        emoteBurstGroupRef.current = null;
+      }
+      const burst = createEmoteBurstEffect(activeEmote.id);
+      rig.root.add(burst);
+      emoteBurstGroupRef.current = burst;
+    }
+  }, [activeEmote?.id, activeEmote?.nonce, webglFailed]);
 
   // Load/swap modular 3D GLB meshes ONLY when modelSignature/stagePose/context actually changes.
   // Crucially, mark loadedModelKeyRef ONLY after populateAvatarRig finishes without abort so an

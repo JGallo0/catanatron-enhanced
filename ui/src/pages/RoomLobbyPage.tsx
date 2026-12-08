@@ -33,6 +33,11 @@ import { useLanguage } from "../i18n";
 import LanguageToggle from "../components/LanguageToggle";
 import PlayerAvatar from "../components/PlayerAvatar";
 import AvatarStudioModal from "../components/AvatarStudioModal";
+import {
+  StageEmoteBar,
+  StageEmoteBubble,
+} from "../components/avatar3d/StageEmoteControls";
+import { useSharedStageRealtime } from "../hooks/useSharedStageRealtime";
 import { getSavedGameSeat, saveGameSeat } from "../utils/seatStorage";
 
 import "./RoomLobbyPage.scss";
@@ -290,6 +295,21 @@ export default function RoomLobbyPage() {
     }
   };
 
+  const normalizedCode = roomCode.toUpperCase();
+  const {
+    connected: stageConnected,
+    orbitBySeat,
+    emoteBySeat,
+    onCooldown: emoteOnCooldown,
+    handleSeatOrbitChange,
+    triggerEmote,
+  } = useSharedStageRealtime({
+    topic: room && normalizedCode ? `stage:lobby:${normalizedCode}` : null,
+    mySeatColor: room?.my_color ?? null,
+    myDisplayName: account?.display_name ?? playerName,
+    enabled: Boolean(room && normalizedCode),
+  });
+
   if (!room && !error) {
     return (
       <div
@@ -301,7 +321,6 @@ export default function RoomLobbyPage() {
     );
   }
 
-  const normalizedCode = roomCode.toUpperCase();
   const isPausedRoom = room?.status === "PAUSED";
   const hasOpenHumanSlot = Boolean(
     room?.seats.some((seat) => seat.player_key === "HUMAN" && !seat.claimed)
@@ -540,6 +559,14 @@ export default function RoomLobbyPage() {
                     }
                   >
                     <div className="lobby-lineup-slot__stage">
+                      {emoteBySeat[seat.color] && (
+                        <StageEmoteBubble
+                          emoteId={emoteBySeat[seat.color].id}
+                          nonce={emoteBySeat[seat.color].nonce}
+                          language={language}
+                          context="lobby"
+                        />
+                      )}
                       {resolvedAvatar ? (
                         <Suspense
                           fallback={
@@ -565,6 +592,14 @@ export default function RoomLobbyPage() {
                             interactive={true}
                             fallbackSize={92}
                             fallbackTestId={`lobby-seat-fallback-${idx}`}
+                            activeEmote={emoteBySeat[seat.color] ?? null}
+                            syncedAngles={orbitBySeat[seat.color] ?? null}
+                            onOrbitChange={
+                              seat.is_me
+                                ? (angles) =>
+                                    handleSeatOrbitChange(seat.color, angles)
+                                : undefined
+                            }
                           />
                         </Suspense>
                       ) : (
@@ -679,6 +714,15 @@ export default function RoomLobbyPage() {
           </main>
 
           <footer className="lobby-dock-wrap">
+            {room.my_color && (
+              <StageEmoteBar
+                language={language}
+                context="lobby"
+                connected={stageConnected}
+                onCooldown={emoteOnCooldown}
+                onTrigger={triggerEmote}
+              />
+            )}
             {!room.my_color &&
               hasOpenHumanSlot &&
               room.status === "WAITING" && (

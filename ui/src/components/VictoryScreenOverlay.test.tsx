@@ -282,4 +282,28 @@ describe("VictoryScreenOverlay", () => {
     expect(rig.mountId).toBe("throne");
     expect(rig.baseRiderPos[1]).toBeCloseTo(-0.21, 2);
   });
+
+  it("renders the shared emote toolbar for the local player and shows the animated speech bubble on click", () => {
+    const gameState = makeVictoryGameState();
+    render(
+      <I18nProvider>
+        <MemoryRouter>
+          <VictoryScreenOverlay
+            gameState={gameState}
+            mySeatColor="RED"
+            stageId="match-uuid-123"
+            onReturnLobby={vi.fn()}
+          />
+        </MemoryRouter>
+      </I18nProvider>
+    );
+
+    expect(screen.getByTestId("stage-emote-bar-victory")).toBeInTheDocument();
+    const celebrateBtn = screen.getByTestId("stage-emote-btn-celebrate");
+    fireEvent.click(celebrateBtn);
+
+    const bubble = screen.getByTestId("stage-emote-bubble-celebrate");
+    expect(bubble).toBeInTheDocument();
+    expect(bubble.textContent).toContain("Rei da Ilha");
+  });
 });

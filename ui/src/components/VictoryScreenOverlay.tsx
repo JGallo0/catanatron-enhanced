@@ -16,6 +16,11 @@ import {
 import { useLanguage } from "../i18n";
 import { playerKey } from "../utils/stateUtils";
 import PlayerAvatar from "./PlayerAvatar";
+import {
+  StageEmoteBar,
+  StageEmoteBubble,
+} from "./avatar3d/StageEmoteControls";
+import { useSharedStageRealtime } from "../hooks/useSharedStageRealtime";
 import "./VictoryScreenOverlay.scss";
 
 const LazyAvatar3DCanvas = lazy(() => import("./avatar3d/Avatar3DCanvas"));
@@ -24,6 +29,7 @@ type RankedPlayerEntry = {
   color: Color;
   rank: number;
   isWinner: boolean;
+  isMySeat: boolean;
   name: string;
   colorHex: string;
   colorGlow: string;
@@ -138,6 +144,7 @@ export default function VictoryScreenOverlay({
   gameState,
   mySeatColor = null,
   localAvatarConfig = null,
+  stageId = null,
   onReturnLobby,
   onRematch,
   rematchBusy = false,
@@ -145,6 +152,7 @@ export default function VictoryScreenOverlay({
   gameState: GameState;
   mySeatColor?: Color | null;
   localAvatarConfig?: Partial<AvatarConfig> | Record<string, unknown> | null;
+  stageId?: string | null;
   onReturnLobby: () => void;
   onRematch?: () => void;
   rematchBusy?: boolean;
@@ -241,6 +249,7 @@ export default function VictoryScreenOverlay({
         color,
         rank: 1,
         isWinner: color === winningColor,
+        isMySeat,
         name,
         colorHex: meta?.primary || "#f59e0b",
         colorGlow: meta?.glow || "rgba(250, 204, 21, 0.45)",
@@ -303,6 +312,36 @@ export default function VictoryScreenOverlay({
     () => rankedPlayers.find((p) => p.hasLargestArmy) ?? null,
     [rankedPlayers]
   );
+
+  const localPlayerEntry = useMemo(
+    () =>
+      (mySeatColor
+        ? rankedPlayers.find((p) => p.color === mySeatColor)
+        : null) ??
+      rankedPlayers.find((p) => p.isMySeat) ??
+      null,
+    [rankedPlayers, mySeatColor]
+  );
+  const effectiveMySeatColor = mySeatColor ?? localPlayerEntry?.color ?? null;
+  const resolvedStageKey = stageId || gameState.room_code || null;
+  const victoryStageTopic =
+    resolvedStageKey && !resolvedStageKey.startsWith("local")
+      ? `stage:victory:${resolvedStageKey.toUpperCase()}`
+      : null;
+
+  const {
+    connected: stageConnected,
+    orbitBySeat,
+    emoteBySeat,
+    onCooldown: emoteOnCooldown,
+    handleSeatOrbitChange,
+    triggerEmote,
+  } = useSharedStageRealtime({
+    topic: victoryStageTopic,
+    mySeatColor: effectiveMySeatColor,
+    myDisplayName: localPlayerEntry?.name ?? null,
+    enabled: Boolean(winningColor && victoryStageTopic),
+  });
 
   if (!winningColor || !winner) return null;
 
@@ -425,6 +464,15 @@ export default function VictoryScreenOverlay({
             "victory-throne-member__avatar-stage--throne": isWinner,
           })}
         >
+          {emoteBySeat[player.color] && (
+            <StageEmoteBubble
+              emoteId={emoteBySeat[player.color].id}
+              nonce={emoteBySeat[player.color].nonce}
+              language={language}
+              context="victory"
+              compact={!isWinner}
+            />
+          )}
           <Suspense
             fallback={
               <PlayerAvatar
@@ -450,6 +498,13 @@ export default function VictoryScreenOverlay({
               className={cn("victory-throne-member__canvas3d", {
                 "victory-throne-member__canvas3d--throne": isWinner,
               })}
+              activeEmote={emoteBySeat[player.color] ?? null}
+              syncedAngles={orbitBySeat[player.color] ?? null}
+              onOrbitChange={
+                player.color === effectiveMySeatColor
+                  ? (angles) => handleSeatOrbitChange(player.color, angles)
+                  : undefined
+              }
             />
           </Suspense>
         </div>
@@ -851,6 +906,16 @@ export default function VictoryScreenOverlay({
             )}
           </div>
         </section>
+
+        {effectiveMySeatColor && (
+          <StageEmoteBar
+            language={language}
+            context="victory"
+            connected={stageConnected}
+            onCooldown={emoteOnCooldown}
+            onTrigger={triggerEmote}
+          />
+        )}
 
         {/* Match Statistics Dock: Title Holders + Chronicle of Rolls */}
         <div className="victory-stats-dock" data-testid="victory-stats-dock">

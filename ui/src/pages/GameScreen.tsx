@@ -2416,6 +2416,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
         <VictoryScreenOverlay
           gameState={gs}
           mySeatColor={mySeatColor}
+          stageId={gameId ?? null}
           onReturnLobby={() => navigate("/")}
         />
       )}
