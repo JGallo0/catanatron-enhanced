@@ -164,10 +164,12 @@ export type AvatarBeard = "none" | "goatee" | "full" | "mustache";
 export type AvatarHat = "none" | "captain" | "explorer" | "bandana" | "helm" | "crown_gold";
 export type AvatarOutfit = "settler" | "captain" | "armor" | "merchant";
 export type AvatarOutfitColor = "crimson" | "royal" | "emerald" | "amber" | "slate";
-export type AvatarBackground = "ocean" | "sunset" | "forest" | "mountain" | "gold" | "crimson";
+export type AvatarBackground = "ocean" | "sunset" | "forest" | "mountain" | "gold" | "crimson" | "plain";
 export type AvatarFrame = "wood" | "bronze" | "silver" | "gold" | "imperial";
 
 export type AvatarColors = {
+  mouth?: string;
+  background?: string;
   skin: string;
   hair: string;
   eyes: string;

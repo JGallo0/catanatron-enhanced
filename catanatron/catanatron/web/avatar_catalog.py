@@ -14,6 +14,8 @@ AVATAR_COLOR_FIELDS: tuple[str, ...] = (
     "outfitTrim",
     "mount",
     "backpack",
+    "mouth",
+    "background",
 )
 
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}\Z")
@@ -140,6 +142,9 @@ AVATAR_CATALOG_ITEMS: list[dict[str, Any]] = [
     _item("pedestal", "stone_wood"),
     _item("pedestal", "runic_gold", tier="earnable", rarity="rare", required_wins=5),
     _item("pedestal", "obsidian_crown", tier="vip", rarity="epic", sku="vip_pedestal_obsidian", price_brl_cents=990),
+    _item("pedestal", "harbor_dock"),
+    _item("pedestal", "forest_altar"),
+    _item("pedestal", "volcanic_forge"),
     # aura
     _item("aura", "none"),
     _item("aura", "sun_motes", tier="earnable", rarity="epic", required_wins=8),
@@ -152,6 +157,7 @@ AVATAR_CATALOG_ITEMS: list[dict[str, Any]] = [
     _item("background", "mountain"),
     _item("background", "gold"),
     _item("background", "crimson"),
+    _item("background", "plain"),
     # frame
     _item("frame", "wood"),
     _item("frame", "bronze", tier="earnable", rarity="common", required_wins=1),
@@ -171,7 +177,7 @@ AVATAR_VALID_VALUES: dict[str, tuple[str, ...]] = {
     "hat": ("none", "captain", "explorer", "bandana", "helm", "crown_gold"),
     "outfit": ("settler", "captain", "armor", "merchant"),
     "outfitColor": ("crimson", "royal", "emerald", "amber", "slate"),
-    "background": ("ocean", "sunset", "forest", "mountain", "gold", "crimson"),
+    "background": ("ocean", "sunset", "forest", "mountain", "gold", "crimson", "plain"),
     "frame": ("wood", "bronze", "silver", "gold", "imperial"),
 }
 

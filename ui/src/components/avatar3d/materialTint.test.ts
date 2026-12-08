@@ -32,6 +32,14 @@ function expectMaterialHex(mat: THREE.Material, hex: string): void {
 }
 
 describe("materialTint", () => {
+  test("updates the lip color on the existing mesh", () => {
+    const material = new THREE.MeshStandardMaterial({ name: "mat_lips", color: "#926d64" });
+    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), material);
+    applyAvatarMaterials(mesh, { ...TEST_COLORS, mouth: "#a47566" });
+    expectMaterialHex(mesh.material, "#a47566");
+    applyAvatarMaterials(mesh, { ...TEST_COLORS, mouth: "#795853" });
+    expectMaterialHex(mesh.material, "#795853");
+  });
   test("normalizes material names by trimming, lowercasing, and stripping Blender .001 suffixes", () => {
     expect(normalizeMaterialName("mat_skin")).toBe("mat_skin");
     expect(normalizeMaterialName("  MAT_PRIMARY.001  ")).toBe("mat_primary");

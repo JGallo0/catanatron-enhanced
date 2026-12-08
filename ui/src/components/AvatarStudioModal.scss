@@ -537,6 +537,22 @@
   gap: 8px;
 }
 
+.avatar-plain-background-card {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+
+  &__color {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 8px;
+    font-size: 0.78rem;
+  }
+}
+
 .avatar-option-btn {
   display: flex;
   align-items: center;

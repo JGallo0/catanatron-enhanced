@@ -163,6 +163,16 @@ export const AVATAR_COLOR_SWATCHES: Record<
     { hex: "#1e293b", label: "Obsidiana", labelEn: "Obsidian" },
     { hex: "#0f172a", label: "Noturno", labelEn: "Nightmare" },
   ],
+  background: [
+    { hex: "#294762", label: "Azul ardósia", labelEn: "Slate Blue" },
+    { hex: "#285647", label: "Verde pinho", labelEn: "Pine Green" },
+    { hex: "#644358", label: "Ameixa", labelEn: "Plum" },
+  ],
+  mouth: [
+    { hex: "#926d64", label: "Natural", labelEn: "Natural" },
+    { hex: "#795853", label: "Malva suave", labelEn: "Muted Mauve" },
+    { hex: "#a47566", label: "Terracota suave", labelEn: "Soft Terracotta" },
+  ],
   backpack: [
     { hex: "#92400e", label: "Couro Explorador", labelEn: "Explorer Leather" },
     { hex: "#5a3821", label: "Couro Escuro", labelEn: "Dark Leather" },
@@ -254,6 +264,7 @@ export const AVATAR_OUTFIT_COLOR_OPTIONS: AvatarOption<AvatarOutfitColor>[] = [
 ];
 
 export const AVATAR_BACKGROUND_OPTIONS: AvatarOption<AvatarBackground>[] = [
+  { value: "plain", label: "Fundo simples", labelEn: "Simple Background", swatch: "#294762", secondarySwatch: "#151f2b" },
   { value: "ocean", label: "Oceano", labelEn: "Ocean", swatch: "#0e4d7a", secondarySwatch: "#06213c" },
   { value: "sunset", label: "Pôr do Sol", labelEn: "Sunset", swatch: "#ea580c", secondarySwatch: "#581c87" },
   { value: "forest", label: "Floresta", labelEn: "Forest", swatch: "#15803d", secondarySwatch: "#052e16" },
@@ -431,6 +442,9 @@ export const AVATAR_CATALOG_ITEMS: readonly AvatarCatalogEntry[] = [
   { slot: "pedestal", id: "stone_wood", label: "Pedestal Pedra & Carvalho", labelEn: "Stone & Oak Pedestal", tier: "free", rarity: "common", requiredWins: 0, modelPath: "/assets/models/avatars/pedestals/stone_wood.glb" },
   { slot: "pedestal", id: "runic_gold", label: "Pedestal Rúnico Dourado", labelEn: "Golden Runic Pedestal", tier: "earnable", rarity: "rare", requiredWins: 5, modelPath: "/assets/models/avatars/pedestals/runic_gold.glb" },
   { slot: "pedestal", id: "obsidian_crown", label: "Trono de Obsidiana", labelEn: "Obsidian Crown Base", tier: "vip", rarity: "epic", requiredWins: 0, sku: "vip_pedestal_obsidian", priceBrlCents: 990, modelPath: "/assets/models/avatars/pedestals/obsidian_crown.glb" },
+  { slot: "pedestal", id: "harbor_dock", label: "Cais do Porto", labelEn: "Harbor Dock", tier: "free", rarity: "common", requiredWins: 0, modelPath: "/assets/models/avatars/pedestals/harbor_dock.glb" },
+  { slot: "pedestal", id: "forest_altar", label: "Altar da Floresta", labelEn: "Forest Altar", tier: "free", rarity: "common", requiredWins: 0, modelPath: "/assets/models/avatars/pedestals/forest_altar.glb" },
+  { slot: "pedestal", id: "volcanic_forge", label: "Forja Vulcânica", labelEn: "Volcanic Forge", tier: "free", rarity: "common", requiredWins: 0, modelPath: "/assets/models/avatars/pedestals/volcanic_forge.glb" },
 
   // aura
   { slot: "aura", id: "none", label: "Sem Aura", labelEn: "No Aura", tier: "free", rarity: "common", requiredWins: 0, modelPath: null },
@@ -439,6 +453,7 @@ export const AVATAR_CATALOG_ITEMS: readonly AvatarCatalogEntry[] = [
   { slot: "aura", id: "imperial_flame", label: "Chama Imperial", labelEn: "Imperial Flame", tier: "vip", rarity: "legendary", requiredWins: 0, sku: "vip_aura_imperial_flame", priceBrlCents: 1790, modelPath: null },
 
   // background
+  { slot: "background", id: "plain", label: "Fundo simples", labelEn: "Simple Background", tier: "free", rarity: "common", requiredWins: 0, swatch: "#294762", secondarySwatch: "#151f2b", modelPath: null },
   { slot: "background", id: "ocean", label: "Oceano", labelEn: "Ocean", tier: "free", rarity: "common", requiredWins: 0, swatch: "#0e4d7a", secondarySwatch: "#06213c", modelPath: null },
   { slot: "background", id: "sunset", label: "Pôr do Sol", labelEn: "Sunset", tier: "free", rarity: "common", requiredWins: 0, swatch: "#ea580c", secondarySwatch: "#581c87", modelPath: null },
   { slot: "background", id: "forest", label: "Floresta", labelEn: "Forest", tier: "free", rarity: "common", requiredWins: 0, swatch: "#15803d", secondarySwatch: "#052e16", modelPath: null },
@@ -572,6 +587,8 @@ const COLOR_KEYS: readonly (keyof AvatarColors)[] = [
   "outfitTrim",
   "mount",
   "backpack",
+  "mouth",
+  "background",
 ];
 
 export type AvatarPreset = {
@@ -1087,6 +1104,8 @@ export function resolveAvatarConfig(
     outfitTrim: rawColors.outfitTrim ?? outfitV1Colors.trim,
     mount: rawColors.mount ?? defaultMountHex,
     backpack: rawColors.backpack ?? defaultBackpackHex,
+    mouth: rawColors.mouth ?? "#926d64",
+    background: rawColors.background ?? "#294762",
   };
 
   const resolved: ResolvedAvatarConfig = {

@@ -69,6 +69,7 @@ const BG_PALETTE: Record<AvatarBackground, { top: string; bottom: string }> = {
   mountain: { top: "#475569", bottom: "#0f172a" },
   gold: { top: "#eab308", bottom: "#713f12" },
   crimson: { top: "#b91c1c", bottom: "#450a0a" },
+  plain: { top: "#294762", bottom: "#151f2b" },
 };
 
 function getHeadPath(shape: AvatarHeadShape): string {
@@ -143,7 +144,9 @@ export default function PlayerAvatar({
   const outfitDeepDark = shadeHexColor(outfitDark, -0.28);
   const outfitTrim = rawResolved.colors.outfitTrim;
 
-  const bg = BG_PALETTE[resolvedBackground];
+  const bg = resolvedBackground === "plain" && rawResolved.colors.background
+    ? { top: rawResolved.colors.background, bottom: shadeHexColor(rawResolved.colors.background, -0.55) }
+    : BG_PALETTE[resolvedBackground];
 
   const eyeStyle: AvatarEyeStyle = rawResolved.eyeStyle ?? rawResolved.eyes ?? "calm";
   const browStyle: AvatarBrowStyle = rawResolved.browStyle ?? "calm";

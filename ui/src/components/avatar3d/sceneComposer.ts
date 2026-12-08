@@ -357,6 +357,11 @@ function makeFaceTube(
   return makeFaceMesh(name, geo, material);
 }
 
+function useNaturalistFace(): boolean {
+  return import.meta.env.DEV && typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("rosto") === "naturalista";
+}
+
 export function createFacialFeaturesGroup(
   config: ResolvedAvatarConfig
 ): THREE.Group {
@@ -401,7 +406,7 @@ export function createFacialFeaturesGroup(
   });
   const lipsMat = new THREE.MeshStandardMaterial({
     name: "mat_lips",
-    color: 0xa84b44,
+    color: config.colors?.mouth ?? "#926d64",
     roughness: 0.52,
     metalness: 0.02,
   });
@@ -420,6 +425,8 @@ export function createFacialFeaturesGroup(
 
   // 1. Eyes & Expression (6 distinct sculpted 3D styles recessed flush on facial plane)
   const eyeStyle = config.eyeStyle ?? "calm";
+  const definedFace = useNaturalistFace() &&
+    (config.headShape === "square" || config.headShape === "chiseled");
   const isFierce = eyeStyle === "fierce";
   const isNoble = eyeStyle === "noble";
   const isWise = eyeStyle === "wise";
@@ -428,6 +435,7 @@ export function createFacialFeaturesGroup(
 
   for (const side of [-1, 1] as const) {
     const ex = side * 0.036;
+    const expressive = useNaturalistFace();
     const ey = isCheerful ? 0.138 : 0.136;
     const ez = 0.095;
     const scleraScale: [number, number, number] = isFierce
@@ -448,7 +456,7 @@ export function createFacialFeaturesGroup(
         scleraMat,
         [ex, ey, ez],
         [0, 0, rotZ],
-        scleraScale
+        expressive ? [scleraScale[0], scleraScale[1] * (isNoble ? 1.13 : isFierce || isSharp ? 0.76 : isCheerful || isWise ? 0.83 : 1), scleraScale[2]] : scleraScale
       )
     );
     group.add(
@@ -484,11 +492,16 @@ export function createFacialFeaturesGroup(
           [ex, lidY + (isNoble ? 0.005 : 0.002), ez + 0.016],
           [ex + side * 0.017, lidY - (isFierce ? 0.006 : 0.001), ez + 0.009],
         ];
+    if (expressive) {
+      lidCurvePts[0][1] += isFierce ? -0.011 : isSharp ? -0.008 : 0;
+      lidCurvePts[1][1] += isNoble ? 0.003 : isWise ? -0.004 : 0;
+      lidCurvePts[2][1] += isFierce ? 0.006 : isSharp ? 0.003 : 0;
+    }
     group.add(
       makeFaceTube(
         `eye_lid_${side}`,
         lidCurvePts,
-        isNoble ? 0.0032 : 0.0035,
+        definedFace ? 0.0016 : useNaturalistFace() ? 0.0023 : isNoble ? 0.0032 : 0.0035,
         isNoble ? metalMat : lashesMat
       )
     );
@@ -600,10 +613,49 @@ export function createFacialFeaturesGroup(
                 [side * 0.038, 0.167, 0.102],
                 [side * 0.058, 0.161, 0.091],
               ];
-    group.add(makeFaceTube(`brow_${side}`, pts, browRadius, hairMat));
+    if (useNaturalistFace()) {
+      pts[1][1] += browStyle === "arched" ? 0.006 : 0;
+      if (definedFace) {
+        for (const point of pts) point[2] += 0.004;
+      }
+      const outer = pts[2];
+      outer[1] += browStyle === "scarred" ? 0.004 : browStyle === "calm" ? -0.003 : 0;
+      const curve = new THREE.CatmullRomCurve3(pts.map((point) => new THREE.Vector3(...point)));
+      const shape = new THREE.TubeGeometry(curve, 24, browRadius, 10, false);
+      const positions = shape.attributes.position;
+      for (let ring = 0; ring <= 24; ring++) {
+        const t = ring / 24;
+        const center = curve.getPointAt(t);
+        const taper = Math.sin(Math.PI * t) ** 0.48 * (1.12 - 0.42 * t);
+        for (let j = 0; j <= 10; j++) {
+          const index = ring * 11 + j;
+          positions.setXYZ(index,
+            center.x + (positions.getX(index) - center.x) * taper,
+            center.y + (positions.getY(index) - center.y) * taper,
+            center.z + (positions.getZ(index) - center.z) * taper * 0.46,
+          );
+        }
+      }
+      shape.computeVertexNormals();
+      const brow = new THREE.Mesh(shape, hairMat);
+      brow.name = `brow_${side}`;
+      group.add(brow);
+    } else {
+      group.add(makeFaceTube(`brow_${side}`, pts, browRadius, hairMat));
+    }
   }
 
-  if (browStyle === "scarred") {
+  if (browStyle === "scarred" && useNaturalistFace()) {
+    scarMat.color.copy(skinMat.color).lerp(new THREE.Color("#875e55"), 0.38);
+    group.add(
+      makeFaceTube("scar_upper", [
+        [-0.050, 0.181, 0.101], [-0.047, 0.168, 0.105], [-0.043, 0.155, 0.107],
+      ], 0.0013, scarMat),
+      makeFaceTube("scar_lower", [
+        [-0.035, 0.116, 0.107], [-0.033, 0.110, 0.105], [-0.031, 0.104, 0.104],
+      ], 0.0011, scarMat),
+    );
+  } else if (browStyle === "scarred") {
     group.add(
       makeFaceTube(
         "brow_scar_slash",
@@ -721,9 +773,58 @@ export function createFacialFeaturesGroup(
     );
   }
 
+  if (useNaturalistFace()) {
+    for (const part of group.children) {
+      if (/^nose_.*_tip$/.test(part.name)) {
+        part.position.z += noseStyle === "aquiline" ? 0.006 : -0.002;
+        part.position.y += noseStyle === "aquiline" ? -0.004 : 0.002;
+        part.scale.x *= noseStyle === "broad" ? 1.20 : noseStyle === "button" ? 0.76 : 0.92;
+        part.scale.y *= 1.08;
+      } else if (part.name.startsWith("nose_ala_")) {
+        part.position.z -= 0.002;
+        part.scale.x *= 0.92;
+      } else if (/^nose_(straight|button|broad)_bridge$/.test(part.name)) {
+        part.position.y -= 0.002;
+        part.scale.y *= 1.10;
+      }
+    }
+  }
+
   // 4. Sculpted Cupid's Bow Upper + Lower Lips (4 distinct 3D styles)
   const mouthStyle = config.mouthStyle ?? "confident";
-  if (mouthStyle === "smile") {
+  if (mouthStyle === "smile" && useNaturalistFace()) {
+    const vertices: number[] = [];
+    const segments = 32;
+    for (let column = 0; column < segments; column++) {
+      const point = (index: number, row: number): number[] => {
+        const u = index * 2 / segments - 1;
+        const curve = 1 - u * u;
+        return [u * 0.027, 0.071 - (0.0045 + row * 0.0038) * curve,
+          0.112 - 0.010 * u * u];
+      };
+      for (let row = 0; row < 3; row++) {
+        const a = point(column, row);
+        const b = point(column, row + 1);
+        const c = point(column + 1, row + 1);
+        const d = point(column + 1, row);
+        vertices.push(...a, ...b, ...c, ...a, ...c, ...d);
+      }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
+    for (let column = 0; column < segments; column++) {
+      geometry.addGroup(column * 18, 6, 0);
+      geometry.addGroup(column * 18 + 6, 6, 1);
+      geometry.addGroup(column * 18 + 12, 6, 0);
+    }
+    geometry.computeVertexNormals();
+    const smile = new THREE.Mesh(geometry, [pupilMat, scleraMat]);
+    smile.name = "smile_opening";
+    group.add(smile);
+    group.add(makeFaceTube("smile_lower_lip", [
+      [-0.021, 0.063, 0.105], [0, 0.055, 0.113], [0.021, 0.063, 0.105],
+    ], 0.0015, lipsMat));
+  } else if (mouthStyle === "smile") {
     group.add(
       makeFaceTube(
         "mouth_smile_curve",
@@ -839,6 +940,28 @@ export function createFacialFeaturesGroup(
     );
   }
 
+  if (useNaturalistFace()) {
+    for (const part of group.children) {
+      if (!part.name.startsWith("mouth_")) continue;
+      const width = mouthStyle === "smile" ? 1.30 : mouthStyle === "smirk" ? 1.19 : 1.02;
+      part.scale.x *= width;
+      if (definedFace && part instanceof THREE.Mesh && part.geometry instanceof THREE.TubeGeometry) {
+        const points = part.geometry.attributes.position;
+        for (let index = 0; index < points.count; index++) {
+          const center = part.geometry.parameters.path.getPointAt(Math.floor(index / (part.geometry.parameters.radialSegments + 1)) / part.geometry.parameters.tubularSegments);
+          points.setY(index, center.y + (points.getY(index) - center.y) * 0.65);
+        }
+        points.needsUpdate = true;
+        part.geometry.computeVertexNormals();
+      }
+      part.position.x *= width;
+      part.position.z += 0.004;
+      if (mouthStyle === "smirk" && part instanceof THREE.Mesh && part.geometry instanceof THREE.TubeGeometry) {
+        part.rotation.z = 0.12;
+        part.position.x += 0.008;
+      }
+    }
+  }
   return group;
 }
 
@@ -857,6 +980,62 @@ export function updateAvatarFacialFeatures(
   clearGroupChildren(rig.faceSlot);
   const faceGroup = createFacialFeaturesGroup(config);
   rig.faceSlot.add(faceGroup);
+  if (useNaturalistFace()) {
+    const cranium = rig.sockets.socket_head.getObjectByName("cranium");
+    if (cranium instanceof THREE.Mesh) {
+      rig.sockets.socket_head.updateWorldMatrix(true, true);
+      const ray = new THREE.Raycaster();
+      const direction = new THREE.Vector3(0, 0, -1).transformDirection(faceGroup.matrixWorld);
+      const surfaceDepth = (x: number, y: number): number | undefined => {
+        ray.set(faceGroup.localToWorld(new THREE.Vector3(x, y, 0.4)), direction);
+        const hit = ray.intersectObject(cranium, false)[0];
+        return hit ? faceGroup.worldToLocal(hit.point).z : undefined;
+      };
+      // Move each feature as a unit so the iris, pupil and lids stay aligned.
+      for (const side of [-1, 1]) {
+        const eyeDepth = surfaceDepth(side * 0.036, 0.136);
+        const browDepth = surfaceDepth(side * 0.038, 0.165);
+        for (const part of faceGroup.children) {
+          if (eyeDepth !== undefined && part.name.startsWith("eye_") && part.name.endsWith(`_${side}`)) {
+            part.position.z += THREE.MathUtils.clamp(eyeDepth - 0.098, -0.004, 0.009);
+          } else if (browDepth !== undefined && part.name === `brow_${side}`) {
+            part.position.z += THREE.MathUtils.clamp(browDepth - 0.101, -0.004, 0.009);
+          }
+        }
+      }
+      const noseDepth = surfaceDepth(0, 0.119);
+      if (noseDepth !== undefined) {
+        for (const part of faceGroup.children) {
+          if (part.name.startsWith("nose_")) {
+            part.position.z += THREE.MathUtils.clamp(noseDepth - 0.101, -0.004, 0.010);
+          }
+        }
+      }
+      for (const part of faceGroup.children) {
+        if (!(part instanceof THREE.Mesh) ||
+          !/^(smile|mouth|scar)_/.test(part.name)) continue;
+        const points = part.geometry.attributes.position;
+        const offset = part.name.startsWith("scar_") ? 0.0007
+          : part.name === "smile_opening" ? 0.0023 : 0.0029;
+        const lipPoint = new THREE.Vector3();
+        const inverse = new THREE.Matrix4().copy(part.matrix).invert();
+        for (let index = 0; index < points.count; index++) {
+          lipPoint.fromBufferAttribute(points, index).applyMatrix4(part.matrix);
+          const depth = surfaceDepth(lipPoint.x, lipPoint.y);
+          if (depth === undefined) continue;
+          const relief = part.name.startsWith("mouth_")
+            ? THREE.MathUtils.clamp((lipPoint.z - 0.105) * 0.35, -0.001, 0.002)
+            : 0;
+          lipPoint.z = depth + offset + relief;
+          lipPoint.applyMatrix4(inverse);
+          points.setXYZ(index, lipPoint.x, lipPoint.y, lipPoint.z);
+        }
+        points.needsUpdate = true;
+        part.geometry.computeVertexNormals();
+        part.geometry.computeBoundingSphere();
+      }
+    }
+  }
   applyAvatarMaterials(rig.faceSlot, config.colors);
 }
 
@@ -1368,34 +1547,52 @@ export function createAuraEffect(auraId: string): THREE.Group | null {
 
   const group = new THREE.Group();
   group.name = `aura_${auraId}`;
+  if (auraId === "sea_mist" || auraId === "imperial_flame") {
+    const mist = auraId === "sea_mist";
+    const count = mist ? 4 : 9;
+    for (let index = 0; index < count; index++) {
+      const vertices: number[] = [];
+      for (let step = 0; step < 36; step++) {
+        const pair = (t: number) => {
+          const taper = Math.sin(Math.PI * t);
+          if (mist) {
+            const angle = index * Math.PI / 2 + t * 1.95;
+            const radius = 0.61 + index * 0.067 + 0.04 * Math.sin(t * 7);
+            const y = 0.08 + index * 0.037 + 0.032 * Math.sin(t * 6);
+            return [[Math.cos(angle) * radius, y, Math.sin(angle) * radius],
+              [Math.cos(angle) * radius, y + taper * 0.12, Math.sin(angle) * radius]];
+          }
+          const width = 0.064 * taper * (1 - t * 0.68);
+          const x = 0.052 * Math.sin(t * 5 + index) * t;
+          const height = 0.23 + (index % 4) * 0.089;
+          return [[x - width, 0.05 + t * height, t * 0.09],
+            [x + width, 0.05 + t * height, t * 0.09]];
+        };
+        const [a, b] = pair(step / 36);
+        const [c, d] = pair((step + 1) / 36);
+        vertices.push(...a, ...c, ...b, ...b, ...c, ...d);
+      }
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
+      const ribbon = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+        color: mist ? (index % 2 ? "#a8eeff" : "#52bac5") : (index % 2 ? "#ffb658" : "#ed552c"),
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: mist ? 0.18 : 0.60,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }));
+      ribbon.name = mist ? "mist_ribbon" : "flame_tongue";
+      if (!mist) {
+        const angle = index * Math.PI * 2 / count;
+        ribbon.position.set(Math.cos(angle) * 0.69, 0, Math.sin(angle) * 0.69);
+        ribbon.rotation.y = Math.PI / 2 - angle;
+      }
+      group.add(ribbon);
+    }
+    return group;
+  }
 
-  const ringGeo = new THREE.TorusGeometry(0.76, 0.015, 10, 48);
-  const ringMat = new THREE.MeshBasicMaterial({
-    color: palette.ringColor,
-    transparent: true,
-    opacity: 0.62,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const ring = new THREE.Mesh(ringGeo, ringMat);
-  ring.name = "aura_ring_outer";
-  ring.rotation.x = Math.PI / 2;
-  ring.position.y = 0.018;
-  group.add(ring);
-
-  const innerRingGeo = new THREE.TorusGeometry(0.58, 0.009, 8, 40);
-  const innerRingMat = new THREE.MeshBasicMaterial({
-    color: palette.secondRingColor,
-    transparent: true,
-    opacity: 0.45,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const innerRing = new THREE.Mesh(innerRingGeo, innerRingMat);
-  innerRing.name = "aura_ring_inner";
-  innerRing.rotation.x = Math.PI / 2;
-  innerRing.position.y = 0.03;
-  group.add(innerRing);
 
   const count = 36;
   const positions = new Float32Array(count * 3);
@@ -1466,7 +1663,27 @@ export function getResolvedModelAssignments(
     if (typeof id !== "string" || !id) continue;
     const item = findAvatarCatalogItem(slot, id);
     if (!item?.modelPath) continue;
-    const modelPath = slot === "mount"
+    const useHairPreview = useNaturalistFace() && slot === "hair";
+    const useHeadPreview = useNaturalistFace() && slot === "headShape" &&
+      ["oval", "square", "heart", "chiseled"].includes(id);
+    const useBeardPreview = useNaturalistFace() && slot === "beard";
+    const hasTailoredModel =
+      (slot === "outfit" && ["settler", "captain", "armor", "merchant", "imperial_lord"].includes(id)) ||
+      (slot === "legsBoots" && ["traveler", "cuffed_boots", "greaves", "royal_greaves"].includes(id)) ||
+      (slot === "cape" && ["traveler", "navy_commander", "royal_mantle"].includes(id)) ||
+      (slot === "hat" && ["captain", "explorer", "bandana", "helm", "crown_gold", "admiral_bicorne"].includes(id)) ||
+      (slot === "handProp" && ["spyglass", "scroll", "royal_scepter", "sun_rapier"].includes(id)) ||
+      (slot === "backProp" && ["explorer_pack", "sheathed_sword", "imperial_shield"].includes(id)) ||
+      (slot === "pet" && ["owl", "parrot", "falcon"].includes(id)) ||
+      (slot === "pedestal" && ["stone_wood", "runic_gold", "obsidian_crown"].includes(id));
+    const useTailoredOutfit = import.meta.env.DEV && hasTailoredModel &&
+      typeof window !== "undefined" &&
+      new URLSearchParams(window.location.search).get("vestimenta") === "refinada";
+    const modelPath = useTailoredOutfit
+      ? item.modelPath.replace(/\.glb$/, "_tailored.glb")
+      : useHairPreview || useHeadPreview || useBeardPreview
+      ? item.modelPath.replace(/\.glb$/, "_naturalist.glb")
+      : slot === "mount"
       ? item.modelPath.replace(/\b(island_horse|snow_wolf|royal_stag|imperial_griffin)\.glb$/, "$1_naturalist.glb")
       : item.modelPath;
     assignments.push({ slot, socket, modelPath });
@@ -1597,6 +1814,27 @@ export function updateAvatarAnimation(
   elapsedSeconds: number
 ): void {
   const breath = Math.sin(elapsedSeconds * 1.8);
+  rig.sockets.socket_shoulder_l.traverse((part) => {
+    const bird = /^(owl|parrot|falcon)_wing_.*_plumage$/.exec(part.name);
+    if (!bird || !(part instanceof THREE.Mesh) || !part.morphTargetInfluences) return;
+    const rhythm = bird[1] === "parrot" ? 2.4 : bird[1] === "owl" ? 1.15 : 1.7;
+    part.morphTargetInfluences[0] = (1 + Math.sin(elapsedSeconds * rhythm)) * 0.5;
+  });
+  const cloth = rig.sockets.socket_cape.getObjectByName("cape_fluid_cloth");
+  if (cloth instanceof THREE.Mesh && cloth.morphTargetInfluences?.length === 2) {
+    cloth.morphTargetInfluences[0] = Math.sin(elapsedSeconds * 1.45) * 0.64;
+    cloth.morphTargetInfluences[1] = Math.cos(elapsedSeconds * 1.10) * 0.46;
+  }
+  if (useNaturalistFace()) {
+    rig.sockets.socket_head.traverse((part) => {
+      const match = /^(hair|beard)_sway_(\d+)$/.exec(part.name);
+      if (!match) return;
+      const index = Number(match[2]);
+      const amplitude = match[1] === "beard" ? 0.55 : 1;
+      part.rotation.x = Math.sin(elapsedSeconds * 1.65 + index * 0.28) * 0.025 * amplitude;
+      part.rotation.y = Math.sin(elapsedSeconds * 1.2 + index * 0.24) * 0.012 * amplitude;
+    });
+  }
   const gentleSway = Math.sin(elapsedSeconds * 0.85);
 
   const [bsx, bsy, bsz] = rig.bodyScale;
@@ -1696,6 +1934,17 @@ export function updateAvatarAnimation(
 
   // Aura particles & rings
   const auraEffect = rig.auraSlot.children[0];
+  if (auraEffect?.name === "aura_sea_mist") {
+    auraEffect.rotation.y = elapsedSeconds * 0.17;
+    auraEffect.children.forEach((ribbon, index) => {
+      ribbon.position.y = 0.035 * Math.sin(elapsedSeconds * 0.85 + index);
+    });
+  } else if (auraEffect?.name === "aura_imperial_flame") {
+    auraEffect.children.forEach((flame, index) => {
+      flame.scale.y = 0.77 + 0.22 * Math.sin(elapsedSeconds * 5.1 + index * 2.2) +
+        0.11 * Math.sin(elapsedSeconds * 8.3 + index);
+    });
+  }
   if (auraEffect) {
     const outerRing = auraEffect.getObjectByName("aura_ring_outer") as
       | THREE.Mesh
