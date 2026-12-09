@@ -16,6 +16,7 @@ import HelpOutlineRoundedIcon from "@mui/icons-material/HelpOutlineRounded";
 import {
   createGame,
   createRoom,
+  listLeagues,
   type BotDifficulty,
   type BotSpeed,
   type DiceMode,
@@ -23,6 +24,7 @@ import {
   type PlayerAccount,
   type PlayerEntry,
 } from "../../utils/apiClient";
+import type { Color, LeagueSummary } from "../../utils/api.types";
 import {
   BOT_AVATAR_PROFILES,
   formatBotDifficultyLabel,
@@ -45,7 +47,6 @@ import { getSavedGameSpeed, saveGameSpeed } from "../../utils/tabletopPacing";
 import { getSavedGameSeat, saveGameSeat } from "../../utils/seatStorage";
 import { usePieceSkin } from "../../utils/pieceSkin";
 import { useBoardSkin } from "../../utils/boardSkin";
-import type { Color } from "../../utils/api.types";
 import PlayerAvatar from "../PlayerAvatar";
 import MapTemplatePreview from "./MapTemplatePreview";
 import "./MatchSetupModal.scss";
@@ -120,6 +121,38 @@ export default function MatchSetupModal({
   const { skin: boardSkin, changeSkin: setBoardSkin, skins: boardSkins } = useBoardSkin();
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const [leagues, setLeagues] = useState<LeagueSummary[]>([]);
+  const [roomRankingMode, setRoomRankingMode] = useState<
+    "general" | "league" | "friendly"
+  >("general");
+  const [selectedLeagueId, setSelectedLeagueId] = useState<string>("");
+
+  const playableLeagues = leagues.filter((lg) => lg.can_play);
+  const activeLeague =
+    roomRankingMode === "league"
+      ? playableLeagues.find((lg) => lg.id === selectedLeagueId) ?? null
+      : null;
+
+  const adjustSeatsForHumanCount = (targetHumans: number) => {
+    setSeats((current) => {
+      const clamped = Math.max(2, Math.min(4, targetHumans));
+      const next: SeatSelection[] = ["HOST"];
+      for (let i = 1; i < clamped; i++) {
+        next.push("OPEN");
+      }
+      const existingBots = current.filter((s) => s.startsWith("BOT:"));
+      let botCursor = 0;
+      while (next.length < 4) {
+        const candidate = existingBots[botCursor++];
+        if (candidate && !next.includes(candidate)) {
+          next.push(candidate);
+        } else {
+          next.push(`BOT:${nextUnusedBot(next)}`);
+        }
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!mode) return;
@@ -130,7 +163,35 @@ export default function MatchSetupModal({
     setBotSpeed(mode === "solo" ? getSavedGameSpeed() : "normal");
     setDiceMode("random");
     setFriendlyRobber(false);
+    setRoomRankingMode("general");
+    setSelectedLeagueId("");
   }, [mode]);
+
+  useEffect(() => {
+    if (mode !== "room" || !account?.username) {
+      setLeagues([]);
+      return;
+    }
+    let cancelled = false;
+    if (typeof listLeagues !== "function") return;
+    Promise.resolve(listLeagues())
+      .then((items) => {
+        if (cancelled || !Array.isArray(items)) return;
+        setLeagues(items);
+        const playable = items.filter((lg) => lg.can_play);
+        const savedLeague = localStorage.getItem("catan_last_room_league_id") || "";
+        if (savedLeague && playable.some((lg) => lg.id === savedLeague)) {
+          const picked = playable.find((lg) => lg.id === savedLeague)!;
+          setRoomRankingMode("league");
+          setSelectedLeagueId(picked.id);
+          adjustSeatsForHumanCount(picked.member_count);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, account?.username]);
 
   useEffect(() => {
     if (!mode) return;
@@ -290,6 +351,11 @@ export default function MatchSetupModal({
           };
         });
 
+        if (activeLeague) {
+          localStorage.setItem("catan_last_room_league_id", activeLeague.id);
+        } else {
+          localStorage.removeItem("catan_last_room_league_id");
+        }
         const res = await createRoom({
           hostName: cleanName,
           players: roomSeats.map((s) => s.player_key),
@@ -301,6 +367,8 @@ export default function MatchSetupModal({
           discardLimit,
           friendlyRobber,
           diceMode,
+          ...(activeLeague ? { leagueId: activeLeague.id } : {}),
+          ...(roomRankingMode === "friendly" ? { isFriendly: true } : {}),
           token: account?.auth_token,
         });
         localStorage.setItem(
@@ -376,6 +444,134 @@ export default function MatchSetupModal({
               placeholder={t("Seu apelido na sala...", "Your room nickname...")}
               maxLength={24}
             />
+          </div>
+        )}
+
+        {isRoom && (
+          <div
+            className="match-setup-group"
+            data-testid="match-setup-ranking-mode"
+          >
+            <div className="match-setup-group__header">
+              <span className="match-setup-inline-title">
+                {t("Modo de Ranking / Liga", "Ranking / League Mode")}
+              </span>
+              <strong>
+                {activeLeague
+                  ? `🏆 ${activeLeague.name}`
+                  : roomRankingMode === "friendly"
+                    ? t("🤝 Amistosa (Sem Ranking)", "🤝 Friendly (Unranked)")
+                    : t("🌍 Ranking Geral", "🌍 Global Ranking")}
+              </strong>
+            </div>
+
+            <div
+              className="match-setup-templates"
+              role="group"
+              aria-label={t("Modo de Ranking da Sala", "Room Ranking Mode")}
+            >
+              <Button
+                variant="contained"
+                aria-pressed={roomRankingMode === "general"}
+                onClick={() => {
+                  setRoomRankingMode("general");
+                  setSelectedLeagueId("");
+                }}
+                className={`match-setup-choice-btn ${
+                  roomRankingMode === "general" ? "selected" : ""
+                }`}
+                data-testid="room-mode-general"
+              >
+                🌍 {t("Ranking Geral", "Global Ranking")}
+              </Button>
+              <Button
+                variant="contained"
+                aria-pressed={roomRankingMode === "league"}
+                disabled={playableLeagues.length === 0}
+                onClick={() => {
+                  const first =
+                    playableLeagues.find((lg) => lg.id === selectedLeagueId) ??
+                    playableLeagues[0];
+                  if (first) {
+                    setRoomRankingMode("league");
+                    setSelectedLeagueId(first.id);
+                    adjustSeatsForHumanCount(first.member_count);
+                  }
+                }}
+                className={`match-setup-choice-btn ${
+                  roomRankingMode === "league" ? "selected" : ""
+                }`}
+                data-testid="room-mode-league"
+              >
+                🏆 {t("Partida de Liga", "League Match")}
+              </Button>
+              <Button
+                variant="contained"
+                aria-pressed={roomRankingMode === "friendly"}
+                onClick={() => {
+                  setRoomRankingMode("friendly");
+                  setSelectedLeagueId("");
+                }}
+                className={`match-setup-choice-btn ${
+                  roomRankingMode === "friendly" ? "selected" : ""
+                }`}
+                data-testid="room-mode-friendly"
+              >
+                🤝 {t("Amistosa (Sem Ranking)", "Friendly (Unranked)")}
+              </Button>
+            </div>
+
+            {roomRankingMode === "league" && playableLeagues.length > 0 && (
+              <div className="match-setup-league-picker">
+                <div className="match-setup-league-pills">
+                  {playableLeagues.map((lg) => (
+                    <button
+                      key={lg.id}
+                      type="button"
+                      className={`match-setup-league-pill ${
+                        selectedLeagueId === lg.id ? "selected" : ""
+                      }`}
+                      data-testid={`setup-league-pill-${lg.id}`}
+                      onClick={() => {
+                        setSelectedLeagueId(lg.id);
+                        adjustSeatsForHumanCount(lg.member_count);
+                      }}
+                    >
+                      🏆 {lg.name} ({lg.member_count}/{lg.max_members})
+                    </button>
+                  ))}
+                </div>
+                {activeLeague && (
+                  <p className="match-setup-league-note">
+                    🔒{" "}
+                    {t(
+                      `Exige todos os ${activeLeague.member_count} membros presentes (${activeLeague.members.map((m) => m.display_name).join(", ")}). Conta no ranking desta liga e no Ranking Geral.`,
+                      `Requires all ${activeLeague.member_count} members seated (${activeLeague.members.map((m) => m.display_name).join(", ")}). Counts for this league and the Global Ranking.`
+                    )}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {roomRankingMode === "friendly" && (
+              <p className="match-setup-league-note match-setup-league-note--friendly">
+                🤝{" "}
+                {t(
+                  "Partida amistosa: não contabiliza pontos, vitórias nem títulos no Ranking Geral ou em qualquer Liga.",
+                  "Friendly match: does not count points, wins, or titles in the Global Ranking or any League."
+                )}
+              </p>
+            )}
+
+            {account && playableLeagues.length === 0 && (
+              <p className="match-setup-league-note">
+                ℹ️{" "}
+                {t(
+                  "Crie ou entre em uma Liga (com 2 a 4 jogadores) pelo botão Ranking na tela inicial para jogar partidas de Liga.",
+                  "Create or join a League (2–4 players) from the Ranking button on Home to play League matches."
+                )}
+              </p>
+            )}
           </div>
         )}
 

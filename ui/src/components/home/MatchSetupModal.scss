@@ -99,6 +99,54 @@
   gap: 8px;
 }
 
+.match-setup-league-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(250, 204, 21, 0.08);
+  border: 1px solid rgba(250, 204, 21, 0.28);
+}
+
+.match-setup-league-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.match-setup-league-pill {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(250, 204, 21, 0.35);
+  background: rgba(15, 23, 42, 0.78);
+  color: #e2e8f0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+
+  &.selected {
+    background: linear-gradient(135deg, #facc15 0%, #d97706 100%);
+    color: #0f172a;
+    border-color: #fef08a;
+  }
+}
+
+.match-setup-league-note {
+  margin: 0;
+  font-size: 0.75rem;
+  color: #cbd5e1;
+  line-height: 1.4;
+
+  &--friendly {
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: rgba(56, 189, 248, 0.12);
+    border: 1px solid rgba(56, 189, 248, 0.32);
+    color: #bae6fd;
+  }
+}
+
 .match-setup-choice-btn {
   background: rgba(30, 41, 59, 0.85) !important;
   color: #e2e8f0 !important;

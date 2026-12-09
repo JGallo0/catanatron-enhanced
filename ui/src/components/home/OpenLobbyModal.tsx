@@ -250,6 +250,11 @@ export default function OpenLobbyModal({
                       )}
                     </div>
                     <small className="open-lobby-card__rules">
+                      {room.config.is_friendly
+                        ? t("🤝 Amistosa • ", "🤝 Friendly • ")
+                        : room.config.league_name
+                          ? `🏆 ${room.config.league_name} • `
+                          : ""}
                       {t("Mapa", "Map")}{" "}
                       {formatMapTemplateLabel(room.config.map_template, language)} •{" "}
                       {room.config.vps_to_win} {t("PV", "VP")}

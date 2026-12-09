@@ -4069,6 +4069,8 @@ export function localCreateRoom(options: {
   discardLimit: number;
   friendlyRobber: boolean;
   diceMode?: DiceMode;
+  leagueId?: string | null;
+  isFriendly?: boolean;
   token?: string | null;
   hostAvatarConfig?: Partial<AvatarConfig>;
 }): { room_code: string; seat_token: string; room: RoomState } {
@@ -4229,6 +4231,8 @@ export function localCreateRoom(options: {
       bot_difficulty: resolvedDifficulty,
       bot_speed: normalizeBotSpeed(options.botSpeed) ?? "normal",
       dice_mode: resolvedDiceMode,
+      league_id: options.isFriendly ? null : (options.leagueId ?? null),
+      is_friendly: Boolean(options.isFriendly),
       created_at: Math.floor(Date.now() / 1000),
     },
     seats,

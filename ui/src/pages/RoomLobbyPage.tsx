@@ -328,6 +328,11 @@ export default function RoomLobbyPage() {
   }
 
   const isPausedRoom = room?.status === "PAUSED";
+  const leagueInfo = room?.league_info ?? null;
+  const isFriendlyRoom = Boolean(room?.config?.is_friendly);
+  const leagueBlockedFromStarting = Boolean(
+    !isPausedRoom && leagueInfo && !leagueInfo.all_members_seated
+  );
   const hasOpenHumanSlot = Boolean(
     room?.seats.some((seat) => seat.player_key === "HUMAN" && !seat.claimed)
   );
@@ -486,6 +491,50 @@ export default function RoomLobbyPage() {
 
       {room && (
         <>
+          {!isPausedRoom && leagueInfo && (
+            <div
+              className={`lobby-resume-banner lobby-league-banner ${
+                leagueInfo.all_members_seated ? "is-ready" : "is-waiting"
+              }`}
+              data-testid="lobby-league-banner"
+              role="status"
+            >
+              <span className="lobby-resume-banner__title">
+                🏆 {leagueInfo.name} ({leagueInfo.seated_count}/
+                {leagueInfo.member_count})
+              </span>
+              <span className="lobby-resume-banner__presence">
+                {leagueInfo.all_members_seated
+                  ? t(
+                      "✅ Todos os membros da liga estão na sala! Prontos para iniciar.",
+                      "✅ All league members are seated! Ready to start."
+                    )
+                  : t(
+                      `🔒 Aguardando membros da liga: ${leagueInfo.missing_members.join(", ")}. (Se alguém faltar, crie uma nova liga ou jogue uma Partida Amistosa.)`,
+                      `🔒 Waiting for league members: ${leagueInfo.missing_members.join(", ")}. (If someone can't play, create a new league or play a Friendly Match.)`
+                    )}
+              </span>
+            </div>
+          )}
+
+          {!isPausedRoom && !leagueInfo && isFriendlyRoom && (
+            <div
+              className="lobby-resume-banner lobby-friendly-banner"
+              data-testid="lobby-friendly-banner"
+              role="status"
+            >
+              <span className="lobby-resume-banner__title">
+                🤝 {t("Partida Amistosa", "Friendly Match")}
+              </span>
+              <span className="lobby-resume-banner__presence">
+                {t(
+                  "Esta partida não conta pontos, vitórias nem títulos no Ranking Geral ou em Ligas.",
+                  "This match does not count points, wins, or titles in the Global Ranking or Leagues."
+                )}
+              </span>
+            </div>
+          )}
+
           {isPausedRoom && (
             <div
               className={`lobby-resume-banner ${
@@ -866,12 +915,17 @@ export default function RoomLobbyPage() {
                 <Button
                   variant="contained"
                   className="start-room-btn"
-                  disabled={starting}
+                  disabled={starting || leagueBlockedFromStarting}
                   onClick={handleStartGame}
                 >
                   {starting
                     ? t("Iniciando Partida...", "Starting Match...")
-                    : t("🚀 Iniciar Partida", "🚀 Start Match")}
+                    : leagueBlockedFromStarting && leagueInfo
+                      ? t(
+                          `🔒 Aguardando Liga (${leagueInfo.seated_count}/${leagueInfo.member_count})`,
+                          `🔒 Waiting for League (${leagueInfo.seated_count}/${leagueInfo.member_count})`
+                        )
+                      : t("🚀 Iniciar Partida", "🚀 Start Match")}
                 </Button>
               ) : (
                 <div className="lobby-waiting-host-note" role="status">

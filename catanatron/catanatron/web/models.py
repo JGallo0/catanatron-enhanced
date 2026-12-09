@@ -347,6 +347,31 @@ class StoredUserEntitlement(Base):
     granted_at = Column(Integer, nullable=False, default=lambda: int(time.time()))
 
 
+class StoredLeague(Base):
+    """Player-created league with isolated ranking (2 to 4 registered human members)."""
+
+    __tablename__ = "leagues"
+
+    id = Column(String(36), primary_key=True)
+    name = Column(String(64), nullable=False)
+    invite_code = Column(String(16), unique=True, index=True, nullable=False)
+    created_by = Column(String(32), ForeignKey("users.username"), nullable=True)
+    created_at = Column(Integer, nullable=False, default=lambda: int(time.time()))
+
+
+class StoredLeagueMember(Base):
+    """Membership linking registered users to a league."""
+
+    __tablename__ = "league_members"
+
+    league_id = Column(String(36), ForeignKey("leagues.id"), primary_key=True)
+    username = Column(
+        String(32), ForeignKey("users.username"), primary_key=True, index=True
+    )
+    role = Column(String(16), nullable=False, default="MEMBER")  # "OWNER" | "MEMBER"
+    joined_at = Column(Integer, nullable=False, default=lambda: int(time.time()))
+
+
 class StoredMatch(Base):
     """Completed game outcome persisted once per finished game."""
 
@@ -354,6 +379,8 @@ class StoredMatch(Base):
 
     game_id = Column(String(64), primary_key=True)
     room_code = Column(String(16), index=True, nullable=True)
+    league_id = Column(String(36), index=True, nullable=True)
+    is_ranked = Column(Boolean, nullable=False, default=True)
     mode = Column(String(16), nullable=False, default="SOLO")
     map_template = Column(String(24), nullable=False, default="BASE")
     vps_to_win = Column(Integer, nullable=False, default=10)
@@ -1310,6 +1337,12 @@ def serialize_room(
         "config": config,
         "seats": public_seats,
     }
+    league_id = config.get("league_id")
+    if league_id:
+        league_info = validate_league_room_roster(str(league_id), seats)
+        if league_info is not None:
+            room_payload["league_info"] = league_info
+            config["league_name"] = league_info["name"]
     if room.status == "PAUSED":
         human_seats = [s for s in public_seats if not s["is_bot"]]
         room_payload["all_humans_present"] = all(
@@ -1375,6 +1408,20 @@ def ensure_schema_columns(engine) -> None:
             )
             added_award_cols = True
 
+    added_match_league_cols = False
+    if "matches" in tables:
+        match_cols = {col["name"] for col in inspector.get_columns("matches")}
+        if "league_id" not in match_cols:
+            alter_statements.append(
+                "ALTER TABLE matches ADD COLUMN league_id VARCHAR(36)"
+            )
+            added_match_league_cols = True
+        if "is_ranked" not in match_cols:
+            alter_statements.append(
+                "ALTER TABLE matches ADD COLUMN is_ranked BOOLEAN DEFAULT TRUE"
+            )
+            added_match_league_cols = True
+
     if alter_statements:
         with engine.begin() as conn:
             for stmt in alter_statements:
@@ -1385,6 +1432,15 @@ def ensure_schema_columns(engine) -> None:
                         "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub)"
                     )
                 )
+            if added_match_league_cols and "matches" in tables:
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_matches_league_id ON matches (league_id)"
+                    )
+                )
+                conn.execute(
+                    text("UPDATE matches SET is_ranked = TRUE WHERE is_ranked IS NULL")
+                )
             if added_award_cols and "games" in tables:
                 _backfill_match_participant_awards(conn)
 
@@ -1392,11 +1448,103 @@ def ensure_schema_columns(engine) -> None:
         with engine.begin() as conn:
             _backfill_taken_over_match_participants(conn)
 
+    if {"leagues", "league_members", "matches", "match_participants", "users"}.issubset(
+        tables
+    ):
+        with engine.begin() as conn:
+            _backfill_founders_league(conn)
+
     if {"rooms", "games", "game_actions", "matches", "match_participants"}.issubset(
         tables
     ):
         with engine.begin() as conn:
             _recover_room_after_longest_road_fix(conn, room_code="NWL2ZD")
+
+
+FOUNDERS_LEAGUE_ID = "league-founders"
+MAX_LEAGUE_MEMBERS = 4
+MIN_LEAGUE_MEMBERS_TO_PLAY = 2
+_LEAGUE_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def _random_league_invite_code() -> str:
+    return "LG-" + "".join(secrets.choice(_LEAGUE_CODE_ALPHABET) for _ in range(6))
+
+
+def _backfill_founders_league(conn) -> bool:
+    """One-time idempotent backfill: mirrors existing Multiplayer matches into the
+    initial founders' league (e.g., João & Angelin) while preserving the global ranking."""
+    try:
+        conn.execute(
+            text("UPDATE matches SET is_ranked = TRUE WHERE is_ranked IS NULL")
+        )
+        existing_count = conn.execute(text("SELECT COUNT(*) FROM leagues")).scalar() or 0
+        if int(existing_count) > 0:
+            return False
+
+        founder_rows = conn.execute(
+            text(
+                "SELECT DISTINCT u.username, u.display_name, u.created_at "
+                "FROM match_participants mp "
+                "JOIN matches m ON m.game_id = mp.game_id "
+                "JOIN users u ON u.username = mp.username "
+                "WHERE m.mode = 'MULTIPLAYER' "
+                "  AND mp.seat_kind = 'USER' "
+                "  AND mp.username IS NOT NULL "
+                "  AND (m.is_ranked IS NULL OR m.is_ranked = TRUE) "
+                "ORDER BY u.created_at ASC, u.username ASC"
+            )
+        ).fetchall()
+
+        if not (MIN_LEAGUE_MEMBERS_TO_PLAY <= len(founder_rows) <= MAX_LEAGUE_MEMBERS):
+            return False
+
+        usernames = [str(row[0]) for row in founder_rows]
+        display_names = [
+            (str(row[1] or row[0]).strip() or str(row[0])) for row in founder_rows
+        ]
+        if len(display_names) == 2:
+            league_name = f"Liga {display_names[0]} & {display_names[1]}"[:64]
+        else:
+            league_name = (
+                f"Liga {', '.join(display_names[:-1])} & {display_names[-1]}"
+            )[:64]
+
+        now_ts = int(time.time())
+        invite_code = _random_league_invite_code()
+        conn.execute(
+            text(
+                "INSERT INTO leagues (id, name, invite_code, created_by, created_at) "
+                "VALUES (:id, :name, :code, :created_by, :created_at)"
+            ),
+            {
+                "id": FOUNDERS_LEAGUE_ID,
+                "name": league_name,
+                "code": invite_code,
+                "created_by": usernames[0],
+                "created_at": now_ts,
+            },
+        )
+        for uname in usernames:
+            conn.execute(
+                text(
+                    "INSERT INTO league_members (league_id, username, role, joined_at) "
+                    "VALUES (:lid, :uname, 'OWNER', :joined_at)"
+                ),
+                {"lid": FOUNDERS_LEAGUE_ID, "uname": uname, "joined_at": now_ts},
+            )
+
+        conn.execute(
+            text(
+                "UPDATE matches SET league_id = :lid, is_ranked = TRUE "
+                "WHERE mode = 'MULTIPLAYER' AND league_id IS NULL "
+                "  AND (is_ranked IS NULL OR is_ranked = TRUE)"
+            ),
+            {"lid": FOUNDERS_LEAGUE_ID},
+        )
+        return True
+    except Exception:
+        return False
 
 
 def _recover_room_after_longest_road_fix(conn, room_code: str = "NWL2ZD") -> bool:
@@ -2354,15 +2502,24 @@ def record_completed_match(game: Game, session_param=None) -> StoredMatch | None
         else "SOLO"
     )
     map_template = _detect_map_template(game)
+    room_league_id: str | None = None
+    room_is_friendly = False
     if room is not None:
         try:
-            map_template = json.loads(room.config_json).get("map_template", map_template)
+            room_cfg = json.loads(room.config_json)
+            map_template = room_cfg.get("map_template", map_template)
+            room_is_friendly = bool(room_cfg.get("is_friendly", False))
+            raw_lid = room_cfg.get("league_id")
+            if raw_lid and not room_is_friendly:
+                room_league_id = str(raw_lid)[:36]
         except Exception:
             pass
 
     match_row = StoredMatch(
         game_id=game.id,
         room_code=room.room_code if room is not None else None,
+        league_id=room_league_id,
+        is_ranked=not room_is_friendly,
         mode=mode,
         map_template=str(map_template)[:24],
         vps_to_win=int(game.vps_to_win),
@@ -2389,7 +2546,12 @@ def record_completed_match(game: Game, session_param=None) -> StoredMatch | None
 def get_user_stats(username: str) -> dict:
     rows = (
         db.session.query(StoredMatchParticipant)
-        .filter_by(username=username, seat_kind="USER")
+        .join(StoredMatch, StoredMatch.game_id == StoredMatchParticipant.game_id)
+        .filter(
+            StoredMatchParticipant.username == username,
+            StoredMatchParticipant.seat_kind == "USER",
+            StoredMatch.is_ranked.is_(True),
+        )
         .all()
     )
     games_played = len(rows)
@@ -2546,17 +2708,456 @@ def _assign_ranks(rows: list[dict]) -> list[dict]:
     return ranked
 
 
+def _generate_unique_league_invite_code(session) -> str:
+    for _ in range(30):
+        code = _random_league_invite_code()
+        if session.query(StoredLeague).filter_by(invite_code=code).first() is None:
+            return code
+    return "LG-" + uuid.uuid4().hex[:6].upper()
+
+
+def _serialize_league_members(
+    member_rows: list[StoredLeagueMember],
+) -> list[dict]:
+    if not member_rows:
+        return []
+    usernames = [m.username for m in member_rows]
+    users_by_name = {
+        u.username: u
+        for u in db.session.query(StoredUser)
+        .filter(StoredUser.username.in_(usernames))
+        .all()
+    }
+    ordered = sorted(
+        member_rows,
+        key=lambda m: (0 if m.role == "OWNER" else 1, int(m.joined_at or 0), m.username),
+    )
+    result = []
+    for m in ordered:
+        u = users_by_name.get(m.username)
+        try:
+            avatar_cfg = sanitize_avatar_config(
+                json.loads((u.avatar_json if u else None) or "{}")
+            )
+        except Exception:
+            avatar_cfg = {}
+        result.append(
+            {
+                "username": m.username,
+                "display_name": u.display_name if u else m.username,
+                "role": m.role or "MEMBER",
+                "avatar_config": avatar_cfg,
+                "joined_at": int(m.joined_at or 0),
+            }
+        )
+    return result
+
+
+def serialize_league(
+    league: StoredLeague,
+    viewer_username: str | None = None,
+    member_rows: list[StoredLeagueMember] | None = None,
+    matches_count: int | None = None,
+) -> dict:
+    rows = (
+        member_rows
+        if member_rows is not None
+        else db.session.query(StoredLeagueMember)
+        .filter_by(league_id=league.id)
+        .all()
+    )
+    members = _serialize_league_members(rows)
+    if matches_count is None:
+        matches_count = int(
+            db.session.query(StoredMatch)
+            .filter(
+                StoredMatch.league_id == league.id,
+                StoredMatch.mode == "MULTIPLAYER",
+                StoredMatch.is_ranked.is_(True),
+            )
+            .count()
+        )
+    is_owner = bool(
+        viewer_username
+        and any(
+            m["username"] == viewer_username and m["role"] == "OWNER"
+            for m in members
+        )
+    )
+    return {
+        "id": league.id,
+        "name": league.name,
+        "invite_code": league.invite_code,
+        "created_by": league.created_by,
+        "created_at": int(league.created_at or 0),
+        "member_count": len(members),
+        "max_members": MAX_LEAGUE_MEMBERS,
+        "can_play": MIN_LEAGUE_MEMBERS_TO_PLAY <= len(members) <= MAX_LEAGUE_MEMBERS,
+        "is_owner": is_owner,
+        "matches_count": int(matches_count),
+        "members": members,
+    }
+
+
+def list_user_leagues(username: str) -> list[dict]:
+    clean = _normalize_username(username)
+    if not clean:
+        return []
+    my_memberships = (
+        db.session.query(StoredLeagueMember).filter_by(username=clean).all()
+    )
+    if not my_memberships:
+        return []
+    league_ids = [m.league_id for m in my_memberships]
+    leagues = (
+        db.session.query(StoredLeague)
+        .filter(StoredLeague.id.in_(league_ids))
+        .order_by(StoredLeague.created_at.asc(), StoredLeague.name.asc())
+        .all()
+    )
+    all_members = (
+        db.session.query(StoredLeagueMember)
+        .filter(StoredLeagueMember.league_id.in_(league_ids))
+        .all()
+    )
+    members_by_lid: dict[str, list[StoredLeagueMember]] = {}
+    for m in all_members:
+        members_by_lid.setdefault(m.league_id, []).append(m)
+
+    counts_by_lid: dict[str, int] = {}
+    for row in (
+        db.session.query(StoredMatch.league_id)
+        .filter(
+            StoredMatch.league_id.in_(league_ids),
+            StoredMatch.mode == "MULTIPLAYER",
+            StoredMatch.is_ranked.is_(True),
+        )
+        .all()
+    ):
+        if row[0]:
+            counts_by_lid[row[0]] = counts_by_lid.get(row[0], 0) + 1
+
+    return [
+        serialize_league(
+            lg,
+            viewer_username=clean,
+            member_rows=members_by_lid.get(lg.id, []),
+            matches_count=counts_by_lid.get(lg.id, 0),
+        )
+        for lg in leagues
+    ]
+
+
+def get_league_for_member(league_id: str, username: str) -> StoredLeague:
+    clean_lid = str(league_id or "").strip()
+    league = db.session.get(StoredLeague, clean_lid)
+    if league is None:
+        abort(404, description="Liga não encontrada.")
+    clean_user = _normalize_username(username)
+    membership = (
+        db.session.query(StoredLeagueMember)
+        .filter_by(league_id=league.id, username=clean_user)
+        .first()
+    )
+    if membership is None:
+        abort(403, description="Você não faz parte desta liga.")
+    return league
+
+
+def get_league_member_usernames(league_id: str) -> list[str]:
+    rows = (
+        db.session.query(StoredLeagueMember)
+        .filter_by(league_id=str(league_id or "").strip())
+        .all()
+    )
+    return [r.username for r in rows]
+
+
+def is_user_in_league(league_id: str, username: str | None) -> bool:
+    if not league_id or not username:
+        return False
+    clean_user = _normalize_username(username)
+    return (
+        db.session.query(StoredLeagueMember)
+        .filter_by(league_id=str(league_id).strip(), username=clean_user)
+        .first()
+        is not None
+    )
+
+
+def create_league(
+    owner: StoredUser,
+    name: str,
+    member_usernames: list[str] | None = None,
+) -> dict:
+    clean_name = str(name or "").strip()[:64]
+    if len(clean_name) < 2:
+        abort(400, description="O nome da liga deve ter pelo menos 2 caracteres.")
+
+    extra_usernames: list[str] = []
+    seen = {owner.username}
+    for raw in member_usernames or []:
+        clean_u = _normalize_username(str(raw or ""))
+        if not clean_u or clean_u in seen:
+            continue
+        target_user = db.session.get(StoredUser, clean_u)
+        if target_user is None:
+            abort(404, description=f"Jogador '@{clean_u}' não encontrado.")
+        seen.add(clean_u)
+        extra_usernames.append(clean_u)
+
+    if 1 + len(extra_usernames) > MAX_LEAGUE_MEMBERS:
+        abort(
+            400,
+            description=f"Uma liga pode ter no máximo {MAX_LEAGUE_MEMBERS} jogadores humanos.",
+        )
+
+    now_ts = int(time.time())
+    league = StoredLeague(
+        id=uuid.uuid4().hex[:16],
+        name=clean_name,
+        invite_code=_generate_unique_league_invite_code(db.session),
+        created_by=owner.username,
+        created_at=now_ts,
+    )
+    db.session.add(league)
+    db.session.flush()
+
+    db.session.add(
+        StoredLeagueMember(
+            league_id=league.id,
+            username=owner.username,
+            role="OWNER",
+            joined_at=now_ts,
+        )
+    )
+    for uname in extra_usernames:
+        db.session.add(
+            StoredLeagueMember(
+                league_id=league.id,
+                username=uname,
+                role="MEMBER",
+                joined_at=now_ts,
+            )
+        )
+    db.session.commit()
+    return serialize_league(league, viewer_username=owner.username)
+
+
+def join_league_by_code(user: StoredUser, invite_code: str) -> dict:
+    clean_code = str(invite_code or "").strip().upper()
+    if not clean_code:
+        abort(400, description="Informe o código de convite da liga.")
+    league = (
+        db.session.query(StoredLeague).filter_by(invite_code=clean_code).first()
+    )
+    if league is None:
+        abort(404, description="Código de liga inválido ou não encontrado.")
+
+    members = (
+        db.session.query(StoredLeagueMember).filter_by(league_id=league.id).all()
+    )
+    if any(m.username == user.username for m in members):
+        return serialize_league(league, viewer_username=user.username, member_rows=members)
+    if len(members) >= MAX_LEAGUE_MEMBERS:
+        abort(
+            400,
+            description=f"Esta liga já atingiu o limite de {MAX_LEAGUE_MEMBERS} jogadores.",
+        )
+
+    new_member = StoredLeagueMember(
+        league_id=league.id,
+        username=user.username,
+        role="MEMBER",
+        joined_at=int(time.time()),
+    )
+    db.session.add(new_member)
+    db.session.commit()
+    return serialize_league(league, viewer_username=user.username)
+
+
+def add_league_member(
+    caller: StoredUser, league_id: str, target_username: str
+) -> dict:
+    league = get_league_for_member(league_id, caller.username)
+    members = (
+        db.session.query(StoredLeagueMember).filter_by(league_id=league.id).all()
+    )
+    caller_row = next((m for m in members if m.username == caller.username), None)
+    if caller_row is None or caller_row.role != "OWNER":
+        abort(403, description="Apenas administradores da liga podem adicionar membros.")
+
+    clean_target = _normalize_username(target_username)
+    target_user = db.session.get(StoredUser, clean_target)
+    if target_user is None:
+        abort(404, description=f"Jogador '@{clean_target or target_username}' não encontrado.")
+
+    if any(m.username == clean_target for m in members):
+        return serialize_league(league, viewer_username=caller.username, member_rows=members)
+    if len(members) >= MAX_LEAGUE_MEMBERS:
+        abort(
+            400,
+            description=f"Uma liga pode ter no máximo {MAX_LEAGUE_MEMBERS} jogadores humanos.",
+        )
+
+    db.session.add(
+        StoredLeagueMember(
+            league_id=league.id,
+            username=clean_target,
+            role="MEMBER",
+            joined_at=int(time.time()),
+        )
+    )
+    db.session.commit()
+    return serialize_league(league, viewer_username=caller.username)
+
+
+def remove_league_member(
+    caller: StoredUser, league_id: str, target_username: str
+) -> dict:
+    league = get_league_for_member(league_id, caller.username)
+    members = (
+        db.session.query(StoredLeagueMember).filter_by(league_id=league.id).all()
+    )
+    caller_row = next((m for m in members if m.username == caller.username), None)
+    clean_target = _normalize_username(target_username)
+    target_row = next((m for m in members if m.username == clean_target), None)
+    if target_row is None:
+        abort(404, description="Membro não encontrado nesta liga.")
+
+    is_self = clean_target == caller.username
+    if not is_self and (caller_row is None or caller_row.role != "OWNER"):
+        abort(403, description="Apenas administradores da liga podem remover membros.")
+
+    db.session.delete(target_row)
+    remaining = [m for m in members if m.username != clean_target]
+    if remaining and not any(m.role == "OWNER" for m in remaining):
+        next_owner = sorted(remaining, key=lambda m: (int(m.joined_at or 0), m.username))[0]
+        next_owner.role = "OWNER"
+    db.session.commit()
+    return {
+        "removed": True,
+        "league_id": league.id,
+        "username": clean_target,
+        "league": (
+            serialize_league(league, viewer_username=caller.username)
+            if not is_self
+            else None
+        ),
+    }
+
+
+def rename_league(caller: StoredUser, league_id: str, new_name: str) -> dict:
+    league = get_league_for_member(league_id, caller.username)
+    caller_row = (
+        db.session.query(StoredLeagueMember)
+        .filter_by(league_id=league.id, username=caller.username)
+        .first()
+    )
+    if caller_row is None or caller_row.role != "OWNER":
+        abort(403, description="Apenas administradores da liga podem renomear a liga.")
+    clean_name = str(new_name or "").strip()[:64]
+    if len(clean_name) < 2:
+        abort(400, description="O nome da liga deve ter pelo menos 2 caracteres.")
+    league.name = clean_name
+    db.session.commit()
+    return serialize_league(league, viewer_username=caller.username)
+
+
+def validate_league_room_roster(league_id: str, seats: list[dict]) -> dict | None:
+    """Inspect a room's seats against a league's exact roster requirement.
+    Every member of the league MUST be seated as an authenticated human user,
+    with no guests and no non-members."""
+    league = db.session.get(StoredLeague, str(league_id or "").strip())
+    if league is None:
+        return None
+    member_rows = (
+        db.session.query(StoredLeagueMember).filter_by(league_id=league.id).all()
+    )
+    serialized_members = _serialize_league_members(member_rows)
+    member_usernames = {m["username"] for m in serialized_members}
+
+    seated_usernames: set[str] = set()
+    has_guest_or_open = False
+    for s in seats:
+        if s.get("player_key") != "HUMAN":
+            continue
+        if (
+            s.get("seat_token")
+            and s.get("seat_kind") == "USER"
+            and s.get("username")
+        ):
+            seated_usernames.add(str(s["username"]))
+        else:
+            has_guest_or_open = True
+
+    outsiders = sorted(seated_usernames - member_usernames)
+    missing_usernames = member_usernames - seated_usernames
+    members_status = [
+        {
+            "username": m["username"],
+            "display_name": m["display_name"],
+            "avatar_config": m["avatar_config"],
+            "seated": m["username"] in seated_usernames,
+        }
+        for m in serialized_members
+    ]
+    missing_names = [
+        m["display_name"] for m in members_status if not m["seated"]
+    ]
+    all_members_seated = (
+        MIN_LEAGUE_MEMBERS_TO_PLAY <= len(member_usernames) <= MAX_LEAGUE_MEMBERS
+        and not has_guest_or_open
+        and len(outsiders) == 0
+        and len(missing_usernames) == 0
+    )
+    return {
+        "id": league.id,
+        "name": league.name,
+        "invite_code": league.invite_code,
+        "member_count": len(member_usernames),
+        "seated_count": len(member_usernames & seated_usernames),
+        "members": members_status,
+        "missing_members": missing_names,
+        "outsiders": outsiders,
+        "has_guest_or_open": has_guest_or_open,
+        "all_members_seated": all_members_seated,
+    }
+
+
 def get_leaderboard_bundle(
     season_id: str | None = None,
     limit: int = 100,
     now: int | None = None,
+    league_id: str | None = None,
+    viewer_username: str | None = None,
 ) -> dict:
-    """Compute all Multiplayer-only rankings for the selected season (wins humans, wins + AIs, points, awards)."""
-    all_mp_matches = (
-        db.session.query(StoredMatch)
-        .filter(StoredMatch.mode == "MULTIPLAYER")
-        .all()
+    """Compute ranked Multiplayer leaderboards for the selected season.
+    - When ``league_id`` is None: General App Ranking (aggregates ALL ranked Multiplayer
+      matches across all leagues and open ranked games, excluding friendly matches).
+    - When ``league_id`` is set: Isolated League Ranking (aggregates ONLY ranked Multiplayer
+      matches played under that league)."""
+    clean_lid = str(league_id or "").strip() or None
+    league_obj: StoredLeague | None = None
+    league_member_rows: list[StoredLeagueMember] = []
+    if clean_lid:
+        league_obj = db.session.get(StoredLeague, clean_lid)
+        if league_obj is None:
+            abort(404, description="Liga não encontrada.")
+        league_member_rows = (
+            db.session.query(StoredLeagueMember)
+            .filter_by(league_id=league_obj.id)
+            .all()
+        )
+
+    match_query = db.session.query(StoredMatch).filter(
+        StoredMatch.mode == "MULTIPLAYER",
+        StoredMatch.is_ranked.is_(True),
     )
+    if league_obj is not None:
+        match_query = match_query.filter(StoredMatch.league_id == league_obj.id)
+
+    all_mp_matches = match_query.all()
     match_timestamps = [m.finished_at for m in all_mp_matches]
     resolved_season, starts_at, ends_at, seasons = resolve_season_bounds(
         season_id, now=now, match_timestamps=match_timestamps
@@ -2569,7 +3170,6 @@ def get_leaderboard_bundle(
         and (ends_at is None or m.finished_at <= ends_at)
     ]
 
-    users = db.session.query(StoredUser).all()
     participants: list[StoredMatchParticipant] = (
         db.session.query(StoredMatchParticipant)
         .filter(StoredMatchParticipant.game_id.in_(season_match_ids))
@@ -2598,6 +3198,20 @@ def get_leaderboard_bundle(
             bucket["longest_road"] += 1
         if getattr(p, "has_largest_army", False):
             bucket["largest_army"] += 1
+
+    if league_obj is not None:
+        relevant_usernames = {m.username for m in league_member_rows} | set(
+            human_counts.keys()
+        )
+        users = (
+            db.session.query(StoredUser)
+            .filter(StoredUser.username.in_(list(relevant_usernames)))
+            .all()
+            if relevant_usernames
+            else []
+        )
+    else:
+        users = db.session.query(StoredUser).all()
 
     human_rows: list[dict] = []
     for u in users:
@@ -2675,6 +3289,17 @@ def get_leaderboard_bundle(
         "season": resolved_season,
         "active_season": get_active_season_id(now=now),
         "seasons": seasons,
+        "league_id": league_obj.id if league_obj is not None else None,
+        "league": (
+            serialize_league(
+                league_obj,
+                viewer_username=viewer_username,
+                member_rows=league_member_rows,
+                matches_count=len(all_mp_matches),
+            )
+            if league_obj is not None
+            else None
+        ),
         "leaderboard": wins_humans,
         "wins_humans": wins_humans,
         "wins_all": wins_all,
@@ -2705,8 +3330,15 @@ def get_match_history(
     username: str | None = None,
     limit: int = 30,
     season_id: str | None = None,
+    league_id: str | None = None,
 ) -> list[dict]:
     query = db.session.query(StoredMatch)
+    clean_lid = str(league_id or "").strip() or None
+    if clean_lid:
+        query = query.filter(
+            StoredMatch.league_id == clean_lid,
+            StoredMatch.is_ranked.is_(True),
+        )
     if season_id and season_id.strip().lower() != "all":
         _, starts_at, ends_at, _ = resolve_season_bounds(season_id)
         if starts_at is not None:
@@ -2728,6 +3360,16 @@ def get_match_history(
     matches = query.order_by(StoredMatch.finished_at.desc()).limit(limit).all()
     if not matches:
         return []
+
+    league_ids = list({m.league_id for m in matches if m.league_id})
+    league_names: dict[str, str] = {}
+    if league_ids:
+        for lg in (
+            db.session.query(StoredLeague)
+            .filter(StoredLeague.id.in_(league_ids))
+            .all()
+        ):
+            league_names[lg.id] = lg.name
 
     m_ids = [m.game_id for m in matches]
     all_parts = (
@@ -2759,6 +3401,9 @@ def get_match_history(
             {
                 "game_id": m.game_id,
                 "room_code": m.room_code,
+                "league_id": m.league_id,
+                "league_name": league_names.get(m.league_id) if m.league_id else None,
+                "is_ranked": bool(getattr(m, "is_ranked", True)),
                 "mode": m.mode,
                 "map_template": m.map_template,
                 "vps_to_win": m.vps_to_win,
@@ -2789,8 +3434,33 @@ def create_room(
     bot_difficulty: str | None = None,
     dice_mode: str = "random",
     bot_speed: str = "normal",
+    league_id: str | None = None,
+    is_friendly: bool = False,
 ) -> tuple[StoredRoom, str]:
     session = db.session
+    clean_league_id = str(league_id or "").strip() or None
+    resolved_friendly = bool(is_friendly)
+    league_obj: StoredLeague | None = None
+    league_member_count = 0
+    if resolved_friendly and clean_league_id:
+        abort(400, description="Partida amistosa não pode ser vinculada a uma liga.")
+    if clean_league_id:
+        if not host_username:
+            abort(
+                401,
+                description="Faça login para criar uma sala vinculada a uma liga.",
+            )
+        league_obj = get_league_for_member(clean_league_id, host_username)
+        league_member_count = len(get_league_member_usernames(league_obj.id))
+        if league_member_count < MIN_LEAGUE_MEMBERS_TO_PLAY:
+            abort(
+                400,
+                description=(
+                    f"A liga '{league_obj.name}' precisa de pelo menos "
+                    f"{MIN_LEAGUE_MEMBERS_TO_PLAY} membros para iniciar partidas."
+                ),
+            )
+
     room_code = _generate_room_code(session)
     resolved_host_token = (host_token or "").strip() or uuid.uuid4().hex
 
@@ -2854,6 +3524,34 @@ def create_room(
         )
     if initial_specs[host_idx]["player_key"] != "HUMAN":
         initial_specs[host_idx]["player_key"] = "HUMAN"
+
+    # For league rooms, guarantee the room has EXACTLY league_member_count HUMAN seats
+    # (so every member of the league has a seat, and remaining seats up to total are bots).
+    if league_obj is not None and league_member_count >= MIN_LEAGUE_MEMBERS_TO_PLAY:
+        while len(initial_specs) < league_member_count:
+            initial_specs.append(
+                {"player_key": "HUMAN", "player_name": None, "is_host": False}
+            )
+        human_indices = [
+            idx for idx, sp in enumerate(initial_specs) if sp["player_key"] == "HUMAN"
+        ]
+        if len(human_indices) < league_member_count:
+            for idx, sp in enumerate(initial_specs):
+                if len(human_indices) >= league_member_count:
+                    break
+                if sp["player_key"] != "HUMAN":
+                    sp["player_key"] = "HUMAN"
+                    sp["player_name"] = None
+                    human_indices.append(idx)
+        elif len(human_indices) > league_member_count:
+            for idx in reversed(human_indices):
+                if len(human_indices) <= league_member_count:
+                    break
+                if idx == host_idx:
+                    continue
+                initial_specs[idx]["player_key"] = default_bot_key
+                initial_specs[idx]["player_name"] = None
+                human_indices.remove(idx)
 
     explicit_bots, used_bot_names = prescan_requested_bot_names(
         [(sp["player_key"], sp.get("player_name")) for sp in initial_specs]
@@ -2926,6 +3624,9 @@ def create_room(
         "bot_difficulty": resolved_difficulty,
         "bot_speed": resolved_bot_speed,
         "dice_mode": resolved_dice_mode,
+        "league_id": league_obj.id if league_obj is not None else None,
+        "league_name": league_obj.name if league_obj is not None else None,
+        "is_friendly": resolved_friendly,
         "created_at": int(time.time()),
     }
     if host_username:
@@ -3051,20 +3752,41 @@ def list_active_rooms(
                     finished_game_ids.add(sg.uuid)
 
     tokens_map = caller_tokens_by_room or {}
+    my_league_ids: set[str] = set()
+    if auth_user is not None:
+        my_league_ids = {
+            row.league_id
+            for row in session.query(StoredLeagueMember.league_id)
+            .filter_by(username=auth_user.username)
+            .all()
+        }
+
     serialized = []
     for r in active_candidates:
         if r.game_id and r.game_id in finished_game_ids:
             continue
+        try:
+            r_cfg = json.loads(r.config_json or "{}")
+        except Exception:
+            r_cfg = {}
+        room_lid = r_cfg.get("league_id")
         room_tok = tokens_map.get(r.room_code)
         extra_tokens = [room_tok] if room_tok else None
-        serialized.append(
-            serialize_room(
-                r,
-                caller_token=caller_token,
-                auth_user=auth_user,
-                caller_tokens=extra_tokens,
-            )
+        room_view = serialize_room(
+            r,
+            caller_token=caller_token,
+            auth_user=auth_user,
+            caller_tokens=extra_tokens,
         )
+        # Keep league rooms private to members of that league (or seated callers)
+        if (
+            room_lid
+            and room_lid not in my_league_ids
+            and not room_view.get("is_host")
+            and not room_view.get("my_color")
+        ):
+            continue
+        serialized.append(room_view)
 
     # Sort so host/seated rooms come first, then WAITING rooms, then newest created_at
     serialized.sort(

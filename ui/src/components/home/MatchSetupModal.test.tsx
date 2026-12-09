@@ -8,6 +8,7 @@ import {
   createGame,
   createRoom,
   DEFAULT_PLAYERS,
+  listLeagues,
 } from "../../utils/apiClient";
 
 vi.mock("../../utils/apiClient", async (importOriginal) => {
@@ -16,6 +17,7 @@ vi.mock("../../utils/apiClient", async (importOriginal) => {
     ...actual,
     createGame: vi.fn(),
     createRoom: vi.fn(),
+    listLeagues: vi.fn().mockResolvedValue([]),
   };
 });
 
@@ -27,6 +29,7 @@ afterEach(() => {
 describe("MatchSetupModal", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.mocked(listLeagues).mockResolvedValue([]);
   });
 
   test("renders updated map labels, single difficulty selector, and creates solo match with chosen bots", async () => {
@@ -391,6 +394,91 @@ describe("MatchSetupModal", () => {
     expect(createRoom).toHaveBeenCalledWith(
       expect.objectContaining({
         botSpeed: "turbo",
+      })
+    );
+  }, 15000);
+
+  test("supports creating a League room (auto-adjusting seats) and a Friendly unranked room", async () => {
+    const user = userEvent.setup();
+    vi.mocked(listLeagues).mockResolvedValue([
+      {
+        id: "league-4",
+        name: "Mesa dos 4",
+        invite_code: "LG-444444",
+        created_by: "joao",
+        created_at: 1790000000,
+        member_count: 4,
+        max_members: 4,
+        can_play: true,
+        is_owner: true,
+        matches_count: 2,
+        members: [
+          { username: "joao", display_name: "João", role: "OWNER" },
+          { username: "angelin", display_name: "Angelin", role: "MEMBER" },
+          { username: "a1", display_name: "Amigo 1", role: "MEMBER" },
+          { username: "a2", display_name: "Amigo 2", role: "MEMBER" },
+        ],
+      },
+    ]);
+    vi.mocked(createRoom).mockResolvedValue({
+      room_code: "LG1234",
+      seat_token: "tok-1",
+      room: {
+        room_code: "LG1234",
+        status: "WAITING",
+        game_id: null,
+        is_host: true,
+        my_color: "RED",
+        config: {
+          map_template: "BASE",
+          vps_to_win: 10,
+          discard_limit: 7,
+          friendly_robber: false,
+          league_id: "league-4",
+          is_friendly: false,
+        },
+        seats: [],
+      },
+    });
+
+    const onRoomCreated = vi.fn();
+    render(
+      <MatchSetupModal
+        mode="room"
+        onClose={vi.fn()}
+        availablePlayers={DEFAULT_PLAYERS}
+        defaultHostName="João"
+        account={{
+          username: "joao",
+          display_name: "João",
+          auth_token: "tok-auth",
+          avatar_config: {},
+          stats: { wins: 0, losses: 0, games_played: 0, win_rate: 0 },
+        }}
+        onGameCreated={vi.fn()}
+        onRoomCreated={onRoomCreated}
+      />
+    );
+
+    const leagueModeBtn = await screen.findByTestId("room-mode-league");
+    expect(leagueModeBtn).toBeEnabled();
+    await user.click(leagueModeBtn);
+    await user.click(screen.getByRole("button", { name: /Criar Sala e Gerar Link/i }));
+
+    expect(createRoom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        leagueId: "league-4",
+        players: ["HUMAN", "HUMAN", "HUMAN", "HUMAN"],
+      })
+    );
+
+    // Switch to Friendly Match mode
+    await user.click(screen.getByTestId("room-mode-friendly"));
+    await user.click(screen.getByRole("button", { name: /Criar Sala e Gerar Link/i }));
+
+    expect(createRoom).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        isFriendly: true,
       })
     );
   }, 15000);

@@ -18,6 +18,7 @@ import type {
   GameMessageKind,
   GameState,
   LeaderboardBundle,
+  LeagueSummary,
   LockedAvatarItem,
   MatchRecord,
   RoomState,
@@ -419,13 +420,118 @@ export async function updateProfile(payload: {
   }
 }
 
+export async function listLeagues(): Promise<LeagueSummary[]> {
+  try {
+    const response = await axios.get<{ leagues: LeagueSummary[] }>(
+      `${API_URL}/api/leagues`,
+      { headers: authHeaders() }
+    );
+    if (response.data && Array.isArray(response.data.leagues)) {
+      return response.data.leagues;
+    }
+  } catch {
+    // Offline or unauthenticated
+  }
+  return [];
+}
+
+export async function listFriendsForLeagues(): Promise<
+  Array<{ username: string; display_name: string }>
+> {
+  const acct = getSavedAccount();
+  const token = acct?.auth_token;
+  if (!token || token.startsWith("local_")) return [];
+  try {
+    const response = await axios.get<{
+      friends?: Array<{ username: string; display_name: string }>;
+    }>(`${API_URL}/api/friends`, { headers: authHeaders(token) });
+    if (response.data && Array.isArray(response.data.friends)) {
+      return response.data.friends;
+    }
+  } catch {
+    // Friends endpoint optional or offline
+  }
+  return [];
+}
+
+export async function createLeague(options: {
+  name: string;
+  memberUsernames?: string[];
+}): Promise<LeagueSummary> {
+  const response = await axios.post<{ league: LeagueSummary }>(
+    `${API_URL}/api/leagues`,
+    {
+      name: options.name,
+      ...(options.memberUsernames ? { member_usernames: options.memberUsernames } : {}),
+    },
+    { headers: authHeaders() }
+  );
+  return response.data.league;
+}
+
+export async function joinLeagueByCode(
+  inviteCode: string
+): Promise<LeagueSummary> {
+  const response = await axios.post<{ league: LeagueSummary }>(
+    `${API_URL}/api/leagues/join`,
+    { invite_code: inviteCode },
+    { headers: authHeaders() }
+  );
+  return response.data.league;
+}
+
+export async function renameLeague(
+  leagueId: string,
+  name: string
+): Promise<LeagueSummary> {
+  const response = await axios.patch<{ league: LeagueSummary }>(
+    `${API_URL}/api/leagues/${encodeURIComponent(leagueId)}`,
+    { name },
+    { headers: authHeaders() }
+  );
+  return response.data.league;
+}
+
+export async function addLeagueMember(
+  leagueId: string,
+  username: string
+): Promise<LeagueSummary> {
+  const response = await axios.post<{ league: LeagueSummary }>(
+    `${API_URL}/api/leagues/${encodeURIComponent(leagueId)}/members`,
+    { username },
+    { headers: authHeaders() }
+  );
+  return response.data.league;
+}
+
+export async function removeLeagueMember(
+  leagueId: string,
+  username: string
+): Promise<{ removed: boolean; league: LeagueSummary | null }> {
+  const response = await axios.delete<{
+    removed: boolean;
+    league: LeagueSummary | null;
+  }>(
+    `${API_URL}/api/leagues/${encodeURIComponent(leagueId)}/members/${encodeURIComponent(username)}`,
+    { headers: authHeaders() }
+  );
+  return response.data;
+}
+
 export async function getLeaderboard(
-  season?: string
+  season?: string,
+  leagueId?: string | null
 ): Promise<LeaderboardBundle & { is_offline_fallback: boolean }> {
   try {
+    const params: Record<string, string> = {};
+    if (season) params.season = season;
+    if (leagueId) params.league_id = leagueId;
     const response = await axios.get<Partial<LeaderboardBundle>>(
       `${API_URL}/api/leaderboard`,
-      season ? { params: { season } } : undefined
+      {
+        ...(Object.keys(params).length > 0 ? { params } : {}),
+        headers: authHeaders(),
+      }
     );
     const data = response.data;
     if (data && (Array.isArray(data.wins_humans) || Array.isArray(data.leaderboard))) {
@@ -441,6 +547,8 @@ export async function getLeaderboard(
         season: resolvedSeason,
         active_season: activeSeason,
         seasons,
+        league_id: data.league_id ?? (leagueId || null),
+        league: data.league ?? null,
         leaderboard: Array.isArray(data.leaderboard) ? data.leaderboard : winsHumans,
         wins_humans: winsHumans,
         wins_all: Array.isArray(data.wins_all) ? data.wins_all : winsHumans,
@@ -449,16 +557,20 @@ export async function getLeaderboard(
         is_offline_fallback: false,
       };
     }
-  } catch {
-    // Offline fallback
+  } catch (err: any) {
+    if (leagueId && isAuthoritativeHttpError(err)) {
+      throw err;
+    }
+    // Offline fallback for global leaderboard
   }
   const bundle = localGetLeaderboardBundle(season);
-  return { ...bundle, is_offline_fallback: true };
+  return { ...bundle, league_id: null, league: null, is_offline_fallback: true };
 }
 
 export async function getMatchHistory(
   username?: string,
-  season?: string
+  season?: string,
+  leagueId?: string | null
 ): Promise<{
   matches: MatchRecord[];
   is_offline_fallback: boolean;
@@ -467,14 +579,18 @@ export async function getMatchHistory(
     const params: Record<string, string> = {};
     if (username) params.username = username;
     if (season) params.season = season;
+    if (leagueId) params.league_id = leagueId;
     const response = await axios.get<{ matches: MatchRecord[] }>(
       `${API_URL}/api/matches`,
-      { params }
+      { params, headers: authHeaders() }
     );
     if (response.data && Array.isArray(response.data.matches)) {
       return { matches: response.data.matches, is_offline_fallback: false };
     }
-  } catch {
+  } catch (err: any) {
+    if (leagueId && isAuthoritativeHttpError(err)) {
+      throw err;
+    }
     // Offline fallback
   }
   return {
@@ -798,6 +914,8 @@ export async function createRoom(options: {
   discardLimit: number;
   friendlyRobber: boolean;
   diceMode?: DiceMode;
+  leagueId?: string | null;
+  isFriendly?: boolean;
   token?: string | null;
 }): Promise<{ room_code: string; seat_token: string; room: RoomState }> {
   const acct = getSavedAccount();
@@ -818,6 +936,8 @@ export async function createRoom(options: {
         discard_limit: options.discardLimit,
         friendly_robber: options.friendlyRobber,
         ...(options.diceMode ? { dice_mode: options.diceMode } : {}),
+        ...(options.leagueId ? { league_id: options.leagueId } : {}),
+        ...(options.isFriendly ? { is_friendly: true } : {}),
         token: resolvedToken,
         ...(guestAvatar ? { avatar_config: guestAvatar } : {}),
       },

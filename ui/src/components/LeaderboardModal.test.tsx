@@ -1,10 +1,19 @@
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import LeaderboardModal from "./LeaderboardModal";
-import { getLeaderboard, getMatchHistory } from "../utils/apiClient";
-import type { LeaderboardEntry, SeasonInfo } from "../utils/api.types";
+import {
+  createLeague,
+  getLeaderboard,
+  getMatchHistory,
+  listLeagues,
+} from "../utils/apiClient";
+import type {
+  LeaderboardEntry,
+  LeagueSummary,
+  SeasonInfo,
+} from "../utils/api.types";
 
 const MOCK_SEASONS: SeasonInfo[] = [
   {
@@ -75,9 +84,21 @@ const CREITU_ROW: LeaderboardEntry = {
 vi.mock("../utils/apiClient", () => ({
   getLeaderboard: vi.fn(),
   getMatchHistory: vi.fn(),
+  listLeagues: vi.fn().mockResolvedValue([]),
+  listFriendsForLeagues: vi.fn().mockResolvedValue([]),
+  createLeague: vi.fn(),
+  joinLeagueByCode: vi.fn(),
+  renameLeague: vi.fn(),
+  addLeagueMember: vi.fn(),
+  removeLeagueMember: vi.fn(),
+  getSavedAccount: vi.fn().mockReturnValue(null),
 }));
 
 describe("LeaderboardModal", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getLeaderboard).mockImplementation(async (season?: string) => ({
@@ -189,5 +210,83 @@ describe("LeaderboardModal", () => {
     expect(creituEntries.length).toBeGreaterThanOrEqual(1);
     expect(screen.getByLabelText("Maior Estrada")).toBeInTheDocument();
     expect(screen.getByLabelText("Maior Exército")).toBeInTheDocument();
+  });
+
+  test("switches between Global Ranking and a League ranking and supports creating a new league", async () => {
+    const user = userEvent.setup();
+    const foundersLeague: LeagueSummary = {
+      id: "league-founders",
+      name: "Liga João & Angelin",
+      invite_code: "LG-AB12CD",
+      created_by: "pedro",
+      created_at: 1790000000,
+      member_count: 2,
+      max_members: 4,
+      can_play: true,
+      is_owner: true,
+      matches_count: 5,
+      members: [
+        { username: "pedro", display_name: "Pedro", role: "OWNER" },
+        { username: "angelin", display_name: "Angelin", role: "OWNER" },
+      ],
+    };
+    const createdLeague: LeagueSummary = {
+      id: "league-4",
+      name: "Mesa dos 4",
+      invite_code: "LG-998877",
+      created_by: "pedro",
+      created_at: 1790000100,
+      member_count: 3,
+      max_members: 4,
+      can_play: true,
+      is_owner: true,
+      matches_count: 0,
+      members: [
+        { username: "pedro", display_name: "Pedro", role: "OWNER" },
+        { username: "angelin", display_name: "Angelin", role: "MEMBER" },
+        { username: "amigo1", display_name: "Amigo 1", role: "MEMBER" },
+      ],
+    };
+    vi.mocked(listLeagues).mockResolvedValue([foundersLeague]);
+    vi.mocked(createLeague).mockResolvedValue(createdLeague);
+
+    render(
+      <LeaderboardModal open={true} onClose={() => {}} currentUsername="pedro" />
+    );
+
+    const leagueBtn = await screen.findByTestId(
+      "leaderboard-scope-league-league-founders"
+    );
+    await user.click(leagueBtn);
+
+    expect(vi.mocked(getLeaderboard)).toHaveBeenCalledWith(
+      expect.anything(),
+      "league-founders"
+    );
+    expect(vi.mocked(getMatchHistory)).toHaveBeenCalledWith(
+      undefined,
+      expect.anything(),
+      "league-founders"
+    );
+    expect(
+      screen.getByTestId("leaderboard-selected-league-card")
+    ).toHaveTextContent("LG-AB12CD");
+
+    // Open league manager and create a new league
+    await user.click(screen.getByTestId("leaderboard-manage-leagues-btn"));
+    await user.type(screen.getByTestId("new-league-name-input"), "Mesa dos 4");
+    await user.type(
+      screen.getByTestId("new-league-members-input"),
+      "angelin, amigo1"
+    );
+    await user.click(screen.getByTestId("create-league-submit-btn"));
+
+    expect(createLeague).toHaveBeenCalledWith({
+      name: "Mesa dos 4",
+      memberUsernames: ["angelin", "amigo1"],
+    });
+    expect(
+      await screen.findByTestId("leaderboard-scope-league-league-4")
+    ).toBeInTheDocument();
   });
 });

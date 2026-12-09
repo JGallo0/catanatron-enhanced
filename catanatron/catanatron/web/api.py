@@ -27,12 +27,14 @@ from catanatron.web.models import (
     StoredRoom,
     _is_room_host,
     _load_avatars_by_username,
+    add_league_member,
     authenticate_user,
     authorize_seat_caller,
     build_seat_metadata_for_game,
     clear_resume_presence,
     close_room,
     create_game_message,
+    create_league,
     create_room,
     db,
     filter_unlocked_avatar_config,
@@ -40,15 +42,20 @@ from catanatron.web.models import (
     get_game_state,
     get_leaderboard,
     get_leaderboard_bundle,
+    get_league_for_member,
+    get_league_member_usernames,
     get_match_history,
     get_room_by_game_id,
     get_user_stats,
     init_presence_metadata,
     is_game_paused,
     is_multiplayer_game,
+    is_user_in_league,
+    join_league_by_code,
     leave_room,
     list_active_rooms,
     list_game_messages,
+    list_user_leagues,
     load_game_seat_metadata,
     login_with_google_claims,
     get_disconnected_human_seats,
@@ -61,6 +68,8 @@ from catanatron.web.models import (
     reclaim_seat_from_bot,
     record_completed_match,
     register_user,
+    remove_league_member,
+    rename_league,
     resolve_user_from_token,
     resume_room_game,
     revoke_session_token,
@@ -71,6 +80,7 @@ from catanatron.web.models import (
     touch_seat_heartbeat,
     update_user_profile,
     upsert_game_state,
+    validate_league_room_roster,
 )
 from catanatron.serialization import action_from_json, web_view
 from catanatron.state import VALID_DICE_MODES
@@ -626,6 +636,8 @@ def post_room_endpoint():
             else auth_user.display_name
         )
     host_avatar = body.get("avatar_config")
+    league_id = body.get("league_id")
+    is_friendly = bool(body.get("is_friendly", False))
     room, resolved_token = create_room(
         host_name=host_name,
         players=players,
@@ -641,6 +653,8 @@ def post_room_endpoint():
         bot_difficulty=bot_difficulty,
         dice_mode=dice_mode,
         bot_speed=bot_speed,
+        league_id=str(league_id).strip() if league_id else None,
+        is_friendly=is_friendly,
     )
     return jsonify(
         {
@@ -720,6 +734,20 @@ def join_room_endpoint(room_code: str):
     )
 
     seats = json.loads(room.seats_json)
+    room_cfg = json.loads(room.config_json or "{}")
+    room_league_id = room_cfg.get("league_id")
+    if room_league_id:
+        league_label = room_cfg.get("league_name") or "esta liga"
+        if auth_user is None:
+            abort(
+                401,
+                description=f"Esta sala pertence à {league_label}. Faça login com sua conta de membro para participar.",
+            )
+        if not is_user_in_league(str(room_league_id), auth_user.username):
+            abort(
+                403,
+                description=f"Apenas membros da {league_label} podem entrar nesta sala.",
+            )
 
     # If caller already holds a seat (by token or authenticated user), allow updating/switching
     current_seat = next(
@@ -1053,6 +1081,19 @@ def patch_room_endpoint(room_code: str):
                         "avatar_config": dict(BOT_AVATAR_BY_NAME.get(bot_label) or {}),
                     }
                 )
+        if config.get("league_id"):
+            required_humans = len(get_league_member_usernames(str(config["league_id"])))
+            patched_humans = sum(
+                1 for s in updated_seats if s.get("player_key") == "HUMAN"
+            )
+            if patched_humans != required_humans:
+                abort(
+                    400,
+                    description=(
+                        f"Esta sala de liga exige exatamente {required_humans} assentos humanos "
+                        f"(todos os membros da liga precisam participar)."
+                    ),
+                )
         seats = updated_seats
 
     room.config_json = json.dumps(config)
@@ -1126,6 +1167,29 @@ def start_room_endpoint(room_code: str):
 
     config = json.loads(room.config_json)
     seats = json.loads(room.seats_json)
+    room_league_id = config.get("league_id")
+    if room_league_id:
+        roster = validate_league_room_roster(str(room_league_id), seats)
+        if roster is None:
+            abort(404, description="A liga vinculada a esta sala não foi encontrada.")
+        if not roster["all_members_seated"]:
+            if roster["missing_members"]:
+                missing_str = ", ".join(roster["missing_members"])
+                abort(
+                    400,
+                    description=(
+                        f"Para jogar pela {roster['name']}, todos os {roster['member_count']} membros "
+                        f"precisam estar sentados na sala (faltando: {missing_str}). "
+                        f"Se alguém não puder jogar, crie uma nova liga com quem está presente ou inicie uma Partida Amistosa."
+                    ),
+                )
+            abort(
+                400,
+                description=(
+                    f"A sala da {roster['name']} aceita apenas os {roster['member_count']} "
+                    f"membros autenticados da liga."
+                ),
+            )
     player_keys = [seat["player_key"] for seat in seats]
 
     try:
@@ -1697,22 +1761,114 @@ def post_game_message_endpoint(game_id: str):
     return jsonify({"message": created}), 201
 
 
+@bp.route("/leagues", methods=("GET",))
+def list_leagues_endpoint():
+    auth_user = resolve_user_from_token(_extract_auth_token())
+    if auth_user is None:
+        return jsonify({"leagues": []})
+    return jsonify({"leagues": list_user_leagues(auth_user.username)})
+
+
+@bp.route("/leagues", methods=("POST",))
+def create_league_endpoint():
+    auth_user = resolve_user_from_token(_extract_auth_token())
+    if auth_user is None:
+        abort(401, description="Faça login para criar uma liga.")
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        abort(400, description="Corpo inválido.")
+    name = str(body.get("name") or "")
+    member_usernames = body.get("member_usernames")
+    if member_usernames is not None and not isinstance(member_usernames, list):
+        abort(400, description="'member_usernames' deve ser uma lista de usuários.")
+    league = create_league(auth_user, name, member_usernames=member_usernames)
+    return jsonify({"league": league}), 201
+
+
+@bp.route("/leagues/join", methods=("POST",))
+def join_league_endpoint():
+    auth_user = resolve_user_from_token(_extract_auth_token())
+    if auth_user is None:
+        abort(401, description="Faça login para entrar em uma liga.")
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        abort(400, description="Corpo inválido.")
+    invite_code = str(body.get("invite_code") or "")
+    league = join_league_by_code(auth_user, invite_code)
+    return jsonify({"league": league})
+
+
+@bp.route("/leagues/<string:league_id>", methods=("PATCH",))
+def rename_league_endpoint(league_id: str):
+    auth_user = resolve_user_from_token(_extract_auth_token())
+    if auth_user is None:
+        abort(401, description="Faça login para gerenciar a liga.")
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        abort(400, description="Corpo inválido.")
+    league = rename_league(auth_user, league_id, str(body.get("name") or ""))
+    return jsonify({"league": league})
+
+
+@bp.route("/leagues/<string:league_id>/members", methods=("POST",))
+def add_league_member_endpoint(league_id: str):
+    auth_user = resolve_user_from_token(_extract_auth_token())
+    if auth_user is None:
+        abort(401, description="Faça login para gerenciar a liga.")
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        abort(400, description="Corpo inválido.")
+    username = str(body.get("username") or "")
+    league = add_league_member(auth_user, league_id, username)
+    return jsonify({"league": league})
+
+
+@bp.route("/leagues/<string:league_id>/members/<string:target_username>", methods=("DELETE",))
+def remove_league_member_endpoint(league_id: str, target_username: str):
+    auth_user = resolve_user_from_token(_extract_auth_token())
+    if auth_user is None:
+        abort(401, description="Faça login para gerenciar a liga.")
+    return jsonify(remove_league_member(auth_user, league_id, target_username))
+
+
 @bp.route("/leaderboard", methods=("GET",))
 def get_leaderboard_endpoint():
     limit = min(max(request.args.get("limit", 100, type=int), 1), 200)
     season = request.args.get("season")
-    return jsonify(get_leaderboard_bundle(season_id=season, limit=limit))
+    league_id = (request.args.get("league_id") or "").strip() or None
+    auth_user = resolve_user_from_token(_extract_auth_token())
+    if league_id:
+        if auth_user is None:
+            abort(401, description="Faça login para visualizar o ranking desta liga.")
+        get_league_for_member(league_id, auth_user.username)
+    return jsonify(
+        get_leaderboard_bundle(
+            season_id=season,
+            limit=limit,
+            league_id=league_id,
+            viewer_username=auth_user.username if auth_user else None,
+        )
+    )
 
 
 @bp.route("/matches", methods=("GET",))
 def get_matches_endpoint():
     username = request.args.get("username")
     season = request.args.get("season")
+    league_id = (request.args.get("league_id") or "").strip() or None
     limit = min(max(request.args.get("limit", 30, type=int), 1), 100)
+    if league_id:
+        auth_user = resolve_user_from_token(_extract_auth_token())
+        if auth_user is None:
+            abort(401, description="Faça login para visualizar o histórico desta liga.")
+        get_league_for_member(league_id, auth_user.username)
     return jsonify(
         {
             "matches": get_match_history(
-                username=username, limit=limit, season_id=season
+                username=username,
+                limit=limit,
+                season_id=season,
+                league_id=league_id,
             )
         }
     )
