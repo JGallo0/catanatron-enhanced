@@ -4,7 +4,6 @@ import {
   STAGE_EMOTES,
   STAGE_EMOTE_MAP,
   getStageEmotePhrase,
-  getStageTargetReaction,
   type StageContextKind,
   type StageEmoteId,
 } from "../../utils/stageEmotes";
@@ -32,33 +31,24 @@ export function StageEmoteBubble({
   const def = STAGE_EMOTE_MAP[emoteId];
   if (!def) return null;
 
-  const isTarget = role === "target";
-  const targetReaction = isTarget
-    ? getStageTargetReaction(emoteId, language)
-    : null;
-  const emoji = targetReaction ? targetReaction.emoji : def.emoji;
-  const text = targetReaction
-    ? targetReaction.text
-    : getStageEmotePhrase(emoteId, language, context, targetName);
+  // Target reactions play purely as 3D animations + particle effects (no response text bubble)
+  if (role === "target") return null;
+
+  const text = getStageEmotePhrase(emoteId, language, context, targetName);
 
   return (
     <div
       key={`${role}-${emoteId}-${nonce}`}
       className={cn("stage-emote-bubble", {
         "stage-emote-bubble--compact": compact,
-        "stage-emote-bubble--target": isTarget,
       })}
       style={{ "--emote-accent": def.accentHex } as CSSProperties}
-      data-testid={
-        isTarget
-          ? `stage-emote-reaction-${emoteId}`
-          : `stage-emote-bubble-${emoteId}`
-      }
+      data-testid={`stage-emote-bubble-${emoteId}`}
       role="status"
       aria-live="polite"
     >
       <span className="stage-emote-bubble__emoji" aria-hidden="true">
-        {emoji}
+        {def.emoji}
       </span>
       <span className="stage-emote-bubble__text">{text}</span>
     </div>

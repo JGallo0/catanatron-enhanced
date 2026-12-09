@@ -304,10 +304,10 @@ describe("VictoryScreenOverlay", () => {
 
     const bubble = screen.getByTestId("stage-emote-bubble-celebrate");
     expect(bubble).toBeInTheDocument();
-    expect(bubble.textContent).toContain("Rei da Ilha");
+    expect(bubble.textContent).toContain("Boa!! Chama!!");
   });
 
-  it("allows targeting a specific player (human or bot) and triggers their reaction bubble after impact delay", () => {
+  it("allows targeting a specific player (human or bot) and triggers target 3D reaction without a response text bubble", () => {
     vi.useFakeTimers();
     try {
       const gameState = makeVictoryGameState();
@@ -334,15 +334,18 @@ describe("VictoryScreenOverlay", () => {
       fireEvent.click(screen.getByTestId("stage-emote-btn-boo"));
 
       const senderBubble = screen.getByTestId("stage-emote-bubble-boo");
+      expect(senderBubble.textContent).toContain("Uuuuuuu");
       expect(senderBubble.textContent).toContain(targetDisplayName);
 
-      // After 320ms impact delay, the targeted bot reacts!
+      // After 320ms impact delay, the targeted bot plays its 3D reaction (hit pulse class) with NO text bubble!
       act(() => {
         vi.advanceTimersByTime(350);
       });
-      const targetReaction = screen.getByTestId("stage-emote-reaction-boo");
-      expect(targetReaction).toBeInTheDocument();
-      expect(targetReaction.textContent).toContain("Tomate");
+      expect(screen.queryByTestId("stage-emote-reaction-boo")).not.toBeInTheDocument();
+      const blueStage = screen
+        .getByTestId("victory-fullbody-avatar-BLUE")
+        .closest(".victory-throne-member__avatar-stage");
+      expect(blueStage).toHaveClass("stage-emote-target-hit");
     } finally {
       vi.useRealTimers();
     }
