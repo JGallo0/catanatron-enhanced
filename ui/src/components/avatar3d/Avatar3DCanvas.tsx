@@ -24,6 +24,7 @@ import {
   createEmoteBurstEffect,
   updateEmoteBurstEffect,
   type ActiveRigEmote,
+  type EmoteActorRole,
 } from "./emoteAnimator";
 import { STAGE_EMOTE_MAP, type StageEmoteId } from "../../utils/stageEmotes";
 import {
@@ -61,7 +62,12 @@ export type Avatar3DCanvasProps = {
   fallbackSize?: number;
   fallbackTestId?: string | null;
   onReady?: () => void;
-  activeEmote?: { id: StageEmoteId; nonce: number } | null;
+  activeEmote?: {
+    id: StageEmoteId;
+    nonce: number;
+    role?: EmoteActorRole;
+    aimDirection?: -1 | 0 | 1;
+  } | null;
   syncedAngles?: { yaw: number; pitch: number; ts?: number } | null;
   onOrbitChange?: (angles: { yaw: number; pitch: number }) => void;
 };
@@ -611,7 +617,12 @@ export const Avatar3DCanvas = forwardRef<
     activeRigEmoteRef.current = {
       id: activeEmote.id,
       startedAtMs: performance.now(),
-      durationMs: def.durationMs,
+      durationMs:
+        activeEmote.role === "target"
+          ? Math.max(1700, def.durationMs - 450)
+          : def.durationMs,
+      role: activeEmote.role ?? "sender",
+      aimDirection: activeEmote.aimDirection ?? 0,
     };
 
     const rig = rigRef.current;
@@ -621,11 +632,20 @@ export const Avatar3DCanvas = forwardRef<
         disposeObjectTree(emoteBurstGroupRef.current);
         emoteBurstGroupRef.current = null;
       }
-      const burst = createEmoteBurstEffect(activeEmote.id);
+      const burst = createEmoteBurstEffect(activeEmote.id, {
+        role: activeEmote.role ?? "sender",
+        aimDirection: activeEmote.aimDirection ?? 0,
+      });
       rig.root.add(burst);
       emoteBurstGroupRef.current = burst;
     }
-  }, [activeEmote?.id, activeEmote?.nonce, webglFailed]);
+  }, [
+    activeEmote?.id,
+    activeEmote?.nonce,
+    activeEmote?.role,
+    activeEmote?.aimDirection,
+    webglFailed,
+  ]);
 
   // Load/swap modular 3D GLB meshes ONLY when modelSignature/stagePose/context actually changes.
   // Crucially, mark loadedModelKeyRef ONLY after populateAvatarRig finishes without abort so an

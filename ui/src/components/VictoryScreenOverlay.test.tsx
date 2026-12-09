@@ -1,4 +1,4 @@
-import { cleanup, render, screen, fireEvent } from "@testing-library/react";
+import { act, cleanup, render, screen, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -305,5 +305,46 @@ describe("VictoryScreenOverlay", () => {
     const bubble = screen.getByTestId("stage-emote-bubble-celebrate");
     expect(bubble).toBeInTheDocument();
     expect(bubble.textContent).toContain("Rei da Ilha");
+  });
+
+  it("allows targeting a specific player (human or bot) and triggers their reaction bubble after impact delay", () => {
+    vi.useFakeTimers();
+    try {
+      const gameState = makeVictoryGameState();
+      render(
+        <I18nProvider>
+          <MemoryRouter>
+            <VictoryScreenOverlay
+              gameState={gameState}
+              mySeatColor="RED"
+              stageId="match-uuid-456"
+              onReturnLobby={vi.fn()}
+            />
+          </MemoryRouter>
+        </I18nProvider>
+      );
+
+      // Select bot target BLUE and throw tomatoes ("boo")
+      const blueTargetChip = screen.getByTestId("stage-target-BLUE");
+      const targetDisplayName = blueTargetChip.querySelector(".stage-emote-bar__target-name")?.textContent ?? "";
+      expect(targetDisplayName.length).toBeGreaterThan(1);
+      fireEvent.click(blueTargetChip);
+      expect(blueTargetChip).toHaveClass("is-selected");
+
+      fireEvent.click(screen.getByTestId("stage-emote-btn-boo"));
+
+      const senderBubble = screen.getByTestId("stage-emote-bubble-boo");
+      expect(senderBubble.textContent).toContain(targetDisplayName);
+
+      // After 320ms impact delay, the targeted bot reacts!
+      act(() => {
+        vi.advanceTimersByTime(350);
+      });
+      const targetReaction = screen.getByTestId("stage-emote-reaction-boo");
+      expect(targetReaction).toBeInTheDocument();
+      expect(targetReaction.textContent).toContain("Tomate");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -18,6 +18,8 @@ export type StageEmotePayload = {
   emoteId: StageEmoteId;
   senderId: string;
   senderName?: string;
+  targetSeatColor?: string | null;
+  targetName?: string | null;
   ts: number;
 };
 
@@ -32,7 +34,15 @@ export type StageChannelHandle = {
   readonly enabled: boolean;
   readonly clientId: string;
   sendOrbit: (seatColor: string, yaw: number, pitch: number) => void;
-  sendEmote: (seatColor: string, emoteId: StageEmoteId, senderName?: string) => void;
+  sendEmote: (
+    seatColor: string,
+    emoteId: StageEmoteId,
+    options?: {
+      senderName?: string;
+      targetSeatColor?: string | null;
+      targetName?: string | null;
+    }
+  ) => void;
   destroy: () => void;
 };
 
@@ -174,6 +184,14 @@ export function createStageChannel(
         senderId: String(rec.senderId ?? ""),
         senderName:
           typeof rec.senderName === "string" ? rec.senderName : undefined,
+        targetSeatColor:
+          typeof rec.targetSeatColor === "string" && rec.targetSeatColor
+            ? rec.targetSeatColor
+            : null,
+        targetName:
+          typeof rec.targetName === "string" && rec.targetName
+            ? rec.targetName
+            : null,
         ts: typeof rec.ts === "number" ? rec.ts : Date.now(),
       });
     })
@@ -228,13 +246,23 @@ export function createStageChannel(
         }
       }
     },
-    sendEmote(seatColor: string, emoteId: StageEmoteId, senderName?: string) {
+    sendEmote(
+      seatColor: string,
+      emoteId: StageEmoteId,
+      options?: {
+        senderName?: string;
+        targetSeatColor?: string | null;
+        targetName?: string | null;
+      }
+    ) {
       if (disposed || !subscribed) return;
       const payload: StageEmotePayload = {
         seatColor,
         emoteId,
         senderId: clientId,
-        senderName,
+        senderName: options?.senderName,
+        targetSeatColor: options?.targetSeatColor ?? null,
+        targetName: options?.targetName ?? null,
         ts: Date.now(),
       };
       void channel.send({
