@@ -568,6 +568,81 @@
     font-size: 0.68rem;
     font-weight: 800;
   }
+
+  &__dev-reveal {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-top: 5px;
+    border-top: 1px dashed rgba(255, 255, 255, 0.12);
+  }
+
+  &__dev-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  &__dev-label {
+    font-size: 0.63rem;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: rgba(148, 163, 184, 0.9);
+    padding-top: 2px;
+    flex-shrink: 0;
+  }
+
+  &__dev-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  &__dev-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1.5px 6px;
+    border-radius: 999px;
+    font-size: 0.66rem;
+    font-weight: 800;
+    line-height: 1.25;
+    white-space: nowrap;
+
+    &--vp {
+      background: linear-gradient(
+        135deg,
+        rgba(250, 204, 21, 0.28) 0%,
+        rgba(217, 119, 6, 0.28) 100%
+      );
+      border: 1px solid rgba(250, 204, 21, 0.72);
+      color: #fef08a;
+      box-shadow: 0 0 10px rgba(250, 204, 21, 0.2);
+    }
+
+    &--hand {
+      background: rgba(56, 189, 248, 0.16);
+      border: 1px solid rgba(56, 189, 248, 0.42);
+      color: #e0f2fe;
+    }
+
+    &--played {
+      background: rgba(148, 163, 184, 0.12);
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      color: #cbd5e1;
+      font-weight: 700;
+    }
+  }
+
+  &__dev-empty {
+    font-size: 0.65rem;
+    font-weight: 600;
+    color: rgba(148, 163, 184, 0.68);
+    text-align: center;
+  }
 }
 
 /* Panoramic Variant Adjustments */

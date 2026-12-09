@@ -398,3 +398,47 @@ def test_mismatched_players_are_rejected():
     doc = state_to_json(game)
     with pytest.raises(ValueError, match="players do not match the document"):
         state_from_json(doc, [RandomPlayer(Color.RED)])
+
+
+def test_web_view_reveals_all_dev_cards_and_actual_vp_when_game_ends():
+    """Mid-game, web_view keeps opponents' hands and ACTUAL_VICTORY_POINTS secret.
+    Once a winner is crowned, every player's dev cards and real (uncapped) VPs are revealed."""
+    from catanatron.serialization import web_view
+    from catanatron.state_functions import play_dev_card, player_key
+
+    game, _ = played_game(ticks=20)
+    assert game.winning_color() is None
+
+    viewer = Color.RED
+    opponent = Color.BLUE
+    opp_key = player_key(game.state, opponent)
+    ps = game.state.player_state
+
+    # Give opponent secret VP cards + unplayed dev cards mid-game
+    ps[f"{opp_key}_VICTORY_POINT_IN_HAND"] = 2
+    ps[f"{opp_key}_MONOPOLY_IN_HAND"] = 1
+    ps[f"{opp_key}_KNIGHT_IN_HAND"] = 1
+    ps[f"{opp_key}_PLAYED_KNIGHT"] = 2
+    ps[f"{opp_key}_VICTORY_POINTS"] = 7
+    ps[f"{opp_key}_ACTUAL_VICTORY_POINTS"] = 9  # 7 public + 2 VP cards (still < 10)
+
+    mid_view = web_view(game, perspective=viewer)
+    assert mid_view["winning_color"] is None
+    assert f"{opp_key}_ACTUAL_VICTORY_POINTS" not in mid_view["player_state"]
+    assert f"{opp_key}_VICTORY_POINT_IN_HAND" not in mid_view["player_state"]
+    assert f"{opp_key}_MONOPOLY_IN_HAND" not in mid_view["player_state"]
+
+    # Now opponent plays their 3rd Knight -> gains Largest Army (+2) -> 9 + 2 = 11 VP!
+    play_dev_card(game.state, opponent, "KNIGHT")
+    assert game.winning_color() == opponent
+    assert ps[f"{opp_key}_HAS_ARMY"] is True
+    assert ps[f"{opp_key}_VICTORY_POINTS"] == 9
+    assert ps[f"{opp_key}_ACTUAL_VICTORY_POINTS"] == 11
+
+    end_view = web_view(game, perspective=viewer)
+    assert end_view["winning_color"] == opponent.value
+    assert end_view["current_playable_actions"] == []
+    assert end_view["player_state"][f"{opp_key}_ACTUAL_VICTORY_POINTS"] == 11
+    assert end_view["player_state"][f"{opp_key}_VICTORY_POINT_IN_HAND"] == 2
+    assert end_view["player_state"][f"{opp_key}_MONOPOLY_IN_HAND"] == 1
+    assert end_view["player_state"][f"{opp_key}_PLAYED_KNIGHT"] == 3

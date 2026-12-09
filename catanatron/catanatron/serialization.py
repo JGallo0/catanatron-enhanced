@@ -491,13 +491,18 @@ def web_view(game, perspective=None) -> dict:
 
     ``perspective`` is passed through to :func:`client_view`: with it the
     browser sees the table as that seat does, without it as a spectator.
+    Once the match has ended (``winning_color`` is not ``None``), all hands,
+    development cards, and actual victory points are revealed to every viewer.
     """
     state = game.state
     winner = game.winning_color()
-    view = client_view(state_to_json(game), perspective)
+    effective_perspective = None if winner is not None else perspective
+    view = client_view(state_to_json(game), effective_perspective)
     view.update(geometry(game))
     road_building_edges = []
-    if any(a.action_type == ActionType.PLAY_ROAD_BUILDING for a in game.playable_actions):
+    if winner is None and any(
+        a.action_type == ActionType.PLAY_ROAD_BUILDING for a in game.playable_actions
+    ):
         from catanatron.models.actions import road_building_possibilities
 
         road_building_edges = [
@@ -507,9 +512,11 @@ def web_view(game, perspective=None) -> dict:
     view.update(
         {
             "current_color": state.current_color().value,
-            "current_playable_actions": [
-                action_to_json(a) for a in game.playable_actions
-            ],
+            "current_playable_actions": (
+                []
+                if winner is not None
+                else [action_to_json(a) for a in game.playable_actions]
+            ),
             "current_discard_count": state.discard_counts[state.current_player_index],
             "bot_colors": [p.color.value for p in state.players if p.is_bot],
             "winning_color": winner.value if winner else None,
