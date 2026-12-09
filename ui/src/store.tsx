@@ -15,6 +15,7 @@ export type CatanState = {
   isRightDrawerOpen: boolean;
   isPlayingMonopoly: boolean;
   isPlayingYearOfPlenty: boolean;
+  isPlanningRoadBuilding: boolean;
   isRoadBuilding: boolean;
   isMovingRobber: boolean;
 };
@@ -34,6 +35,7 @@ const initialState: CatanState = {
   isRightDrawerOpen: false,
   isPlayingMonopoly: false,
   isPlayingYearOfPlenty: false,
+  isPlanningRoadBuilding: false,
   isRoadBuilding: false,
   freeRoadsAvailable: 0,
   isMovingRobber: false,
@@ -55,23 +57,42 @@ const StateProvider = ({ children }: { children: React.ReactNode }) => {
           return { ...state, isLeftDrawerOpen: action.data };
         case ACTIONS.SET_RIGHT_DRAWER_OPENED:
           return { ...state, isRightDrawerOpen: action.data };
-        case ACTIONS.SET_GAME_STATE:
+        case ACTIONS.SET_GAME_STATE: {
+          const nextState = action.data as GameState | null;
+          const prevState = state.gameState;
+          const isSameStatePoll =
+            Boolean(prevState && nextState) &&
+            prevState!.state_index === nextState!.state_index &&
+            prevState!.current_color === nextState!.current_color &&
+            prevState!.current_prompt === nextState!.current_prompt &&
+            Boolean(prevState!.is_road_building) ===
+              Boolean(nextState!.is_road_building);
+          const serverRoadBuilding = Boolean(nextState?.is_road_building);
+          const serverFreeRoads = serverRoadBuilding
+            ? Number(nextState?.free_roads_available ?? 1)
+            : 0;
+          if (isSameStatePoll) {
+            return {
+              ...state,
+              gameState: nextState,
+              isRoadBuilding: serverRoadBuilding,
+              freeRoadsAvailable: serverFreeRoads,
+            };
+          }
           return {
             ...state,
-            gameState: action.data,
-            // Lazy way of turning these off
+            gameState: nextState,
             isBuildingRoad: false,
             isBuildingSettlement: false,
             isBuildingCity: false,
-            isRoadBuilding:
-              state.isRoadBuilding && state.freeRoadsAvailable > 0,
-            freeRoadsAvailable: state.isRoadBuilding
-              ? state.freeRoadsAvailable - 1
-              : 0,
+            isPlanningRoadBuilding: false,
+            isRoadBuilding: serverRoadBuilding,
+            freeRoadsAvailable: serverFreeRoads,
             isPlayingMonopoly: false,
             isPlayingYearOfPlenty: false,
             isMovingRobber: false,
           };
+        }
         case ACTIONS.TOGGLE_BUILDING_ROAD:
           return {
             ...state,
@@ -104,8 +125,17 @@ const StateProvider = ({ children }: { children: React.ReactNode }) => {
         case ACTIONS.PLAY_ROAD_BUILDING:
           return {
             ...state,
-            isRoadBuilding: true,
-            freeRoadsAvailable: 2,
+            isBuildingRoad: false,
+            isBuildingSettlement: false,
+            isBuildingCity: false,
+            isPlayingMonopoly: false,
+            isPlayingYearOfPlenty: false,
+            isPlanningRoadBuilding: true,
+          };
+        case ACTIONS.CANCEL_ROAD_BUILDING:
+          return {
+            ...state,
+            isPlanningRoadBuilding: false,
           };
         case ACTIONS.SET_IS_MOVING_ROBBER:
           return { ...state, isMovingRobber: true };

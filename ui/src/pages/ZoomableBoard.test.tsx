@@ -390,4 +390,110 @@ describe("ZoomableBoard robber victim selector", () => {
 
     unmount();
   });
+
+  test("cancelling Road Building before confirming 1st free road does not post PLAY_ROAD_BUILDING; confirming commits both actions", async () => {
+    const mockState = makeGameState({
+      current_color: "RED",
+      bot_colors: ["BLUE"],
+      current_prompt: "PLAY_TURN",
+      is_initial_build_phase: false,
+      is_road_building: false,
+      free_roads_available: 0,
+      edges: [
+        {
+          id: [0, 1],
+          tile_coordinate: [0, 0, 0],
+          direction: "NORTHEAST",
+          color: null,
+        },
+      ],
+      road_building_edges: [[0, 1]],
+      current_playable_actions: [["RED", "PLAY_ROAD_BUILDING", null]],
+    });
+    vi.mocked(postAction).mockResolvedValue({
+      ...mockState,
+      is_road_building: true,
+      free_roads_available: 1,
+      state_index: mockState.state_index + 1,
+    });
+
+    function RoadBuildingHarness({ initialGs }: { initialGs: GameState }) {
+      const { state, dispatch } = useContext(store);
+      useEffect(() => {
+        dispatch({ type: ACTIONS.SET_GAME_STATE, data: initialGs });
+        dispatch({ type: ACTIONS.PLAY_ROAD_BUILDING });
+      }, [dispatch, initialGs]);
+      if (!state.gameState) return null;
+      return (
+        <>
+          <button
+            type="button"
+            onClick={() => dispatch({ type: ACTIONS.CANCEL_ROAD_BUILDING })}
+          >
+            cancel-card
+          </button>
+          <button
+            type="button"
+            onClick={() => dispatch({ type: ACTIONS.PLAY_ROAD_BUILDING })}
+          >
+            reopen-card
+          </button>
+          <ZoomableBoard replayMode={false} />
+        </>
+      );
+    }
+
+    const { container, unmount } = render(
+      <ThemeProvider theme={theme}>
+        <StateProvider>
+          <MemoryRouter initialEntries={["/games/game-rb-cancel"]}>
+            <Routes>
+              <Route
+                path="/games/:gameId"
+                element={<RoadBuildingHarness initialGs={mockState} />}
+              />
+            </Routes>
+          </MemoryRouter>
+        </StateProvider>
+      </ThemeProvider>
+    );
+
+    const edgeEl = container.querySelector(".edge--buildable") as HTMLElement;
+    expect(edgeEl).toBeTruthy();
+
+    // 1) Click edge -> opens preview without calling server at all
+    fireEvent.click(edgeEl);
+    expect(postAction).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(/Confirmar 1ª Estrada Grátis/i)
+    ).toBeInTheDocument();
+
+    // 2) Cancel preview & cancel the card -> ZERO server calls, card preserved!
+    fireEvent.click(screen.getByRole("button", { name: /✕ Cancelar/i }));
+    fireEvent.click(screen.getByRole("button", { name: "cancel-card" }));
+    expect(postAction).not.toHaveBeenCalled();
+    expect(container.querySelector(".edge--buildable")).toBeNull();
+
+    // 3) Reopen card, select edge, and confirm -> posts PLAY_ROAD_BUILDING then BUILD_ROAD
+    fireEvent.click(screen.getByRole("button", { name: "reopen-card" }));
+    const edgeAgain = container.querySelector(".edge--buildable") as HTMLElement;
+    expect(edgeAgain).toBeTruthy();
+    fireEvent.click(edgeAgain);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /✓ Confirmar/i }));
+    });
+    expect(postAction).toHaveBeenCalledTimes(2);
+    expect(postAction).toHaveBeenNthCalledWith(1, "game-rb-cancel", [
+      "RED",
+      "PLAY_ROAD_BUILDING",
+      null,
+    ]);
+    expect(postAction).toHaveBeenNthCalledWith(2, "game-rb-cancel", [
+      "RED",
+      "BUILD_ROAD",
+      [0, 1],
+    ]);
+
+    unmount();
+  });
 });

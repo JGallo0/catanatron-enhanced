@@ -384,6 +384,8 @@ export type GameState = {
   current_playable_actions: GameAction[];
   is_initial_build_phase: boolean;
   is_road_building?: boolean;
+  free_roads_available?: number;
+  road_building_edges?: [number, number][];
   is_resolving_trade?: boolean;
   current_trade?: number[];
   acceptees?: boolean[];

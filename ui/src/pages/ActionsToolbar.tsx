@@ -131,6 +131,7 @@ export default function ActionsToolbar({
     isBuildingCity,
     isPlayingMonopoly,
     isPlayingYearOfPlenty,
+    isPlanningRoadBuilding,
     isRoadBuilding,
   } = state;
 
@@ -214,8 +215,15 @@ export default function ActionsToolbar({
     !gameState.bot_colors.includes(mySeatColor) &&
     gameState.colors[gameState.current_turn_index] === mySeatColor &&
     (isDecideTrade || isDecideAcceptees);
+  const isServerRoadBuilding =
+    Boolean(gameState.is_road_building) || isRoadBuilding;
+  const freeRoadsRemaining =
+    gameState.free_roads_available ?? state.freeRoadsAvailable;
   const isPlayingDevCard =
-    isPlayingMonopoly || isPlayingYearOfPlenty || isRoadBuilding;
+    isPlayingMonopoly ||
+    isPlayingYearOfPlenty ||
+    isPlanningRoadBuilding ||
+    isServerRoadBuilding;
 
   useEffect(() => {
     setTradeDecisionMinimized(false);
@@ -326,16 +334,10 @@ export default function ActionsToolbar({
     ]
   );
 
-  const playRoadBuilding = useCallback(async () => {
-    const nextState = await postAction(resolvedGameId, [
-      humanColor,
-      "PLAY_ROAD_BUILDING",
-      null,
-    ]);
+  const playRoadBuilding = useCallback(() => {
+    // Stage Road Building locally first; only consume the card on the server when the 1st free road is confirmed.
     dispatch({ type: ACTIONS.PLAY_ROAD_BUILDING });
-    dispatch({ type: ACTIONS.SET_GAME_STATE, data: nextState });
-    dispatchSnackbar(enqueueSnackbar, closeSnackbar, nextState);
-  }, [resolvedGameId, dispatch, enqueueSnackbar, closeSnackbar, humanColor]);
+  }, [dispatch]);
 
   const playKnightCard = useCallback(async () => {
     await executeGameAction([humanColor, "PLAY_KNIGHT_CARD", null]);
@@ -540,12 +542,17 @@ export default function ActionsToolbar({
             "Clique em uma das suas Aldeias para evoluir para Cidade",
             "Click one of your Settlements to upgrade to a City"
           )
-        : isRoadBuilding
+        : isPlanningRoadBuilding
           ? t(
-              `Estrada Gratuita (${state.freeRoadsAvailable} restante${state.freeRoadsAvailable === 1 ? "" : "s"}): clique em uma aresta iluminada`,
-              `Free Road (${state.freeRoadsAvailable} remaining): click a highlighted edge`
+              "Construção de Estradas (1ª de 2 grátis): clique em uma aresta iluminada",
+              "Road Building (1st of 2 free): click a highlighted edge"
             )
-          : null;
+          : isServerRoadBuilding
+            ? t(
+                `Estrada Gratuita (${freeRoadsRemaining} restante${freeRoadsRemaining === 1 ? "" : "s"}): clique em uma aresta iluminada`,
+                `Free Road (${freeRoadsRemaining} remaining): click a highlighted edge`
+              )
+            : null;
 
   const canRoad =
     isInteractiveTurn &&
@@ -572,7 +579,28 @@ export default function ActionsToolbar({
     <div className="cu-console-wrapper">
       {activeBuildHint && (
         <div className="cu-build-hint-pill" role="status">
-          ✨ {activeBuildHint}
+          <span>✨ {activeBuildHint}</span>
+          {isPlanningRoadBuilding && (
+            <button
+              type="button"
+              className="cu-build-hint-pill__cancel"
+              data-testid="cancel-road-building-btn"
+              onClick={() => dispatch({ type: ACTIONS.CANCEL_ROAD_BUILDING })}
+              style={{
+                marginLeft: 10,
+                padding: "2px 10px",
+                borderRadius: 999,
+                border: "1px solid rgba(248, 113, 113, 0.7)",
+                background: "rgba(127, 29, 29, 0.75)",
+                color: "#fee2e2",
+                fontSize: "0.75rem",
+                fontWeight: 700,
+                cursor: "pointer",
+              }}
+            >
+              ✕ {t("Cancelar carta", "Cancel card")}
+            </button>
+          )}
         </div>
       )}
 
@@ -855,7 +883,8 @@ export default function ActionsToolbar({
               type="button"
               disabled={
                 gameState.is_initial_build_phase ||
-                isRoadBuilding ||
+                isPlanningRoadBuilding ||
+                isServerRoadBuilding ||
                 isSubmitting ||
                 isActionSubmitting
               }

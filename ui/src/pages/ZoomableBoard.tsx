@@ -69,6 +69,28 @@ function buildNodeActions(state: CatanState) {
   return nodeActions;
 }
 
+function computeFallbackRoadEdges(gameState: GameState, color: Color): [number, number][] {
+  const ownNodes = new Set<number>();
+  Object.values(gameState.nodes || {}).forEach((n) => {
+    if (n.color === color) ownNodes.add(n.id);
+  });
+  (gameState.edges || []).forEach((e) => {
+    if (e.color === color) {
+      const [u, v] = e.id;
+      const nu = gameState.nodes?.[String(u)];
+      const nv = gameState.nodes?.[String(v)];
+      if (!nu?.color || nu.color === color) ownNodes.add(u);
+      if (!nv?.color || nv.color === color) ownNodes.add(v);
+    }
+  });
+  return (gameState.edges || [])
+    .filter(
+      (e) =>
+        e.color === null && (ownNodes.has(e.id[0]) || ownNodes.has(e.id[1]))
+    )
+    .map((e) => e.id);
+}
+
 function buildEdgeActions(state: CatanState) {
   if (!state.gameState) throw new Error("GameState is not ready!");
   if (!isPlayersTurn(state.gameState, state.perspective)) {
@@ -77,13 +99,31 @@ function buildEdgeActions(state: CatanState) {
 
   const edgeActions: Record<`${number},${number}`, GameAction> = {};
   const inInitialBuildPhase = state.gameState.is_initial_build_phase;
+  const isServerRoadBuilding =
+    Boolean(state.gameState.is_road_building) || state.isRoadBuilding;
   if (inInitialBuildPhase) {
     state.gameState.current_playable_actions
       .filter((action) => action[1] === "BUILD_ROAD")
       .forEach((action) => {
         edgeActions[`${action[2][0]},${action[2][1]}`] = action;
       });
-  } else if (state.isBuildingRoad || state.isRoadBuilding) {
+  } else if (state.isPlanningRoadBuilding && !isServerRoadBuilding) {
+    const plannedEdges =
+      state.gameState.road_building_edges &&
+      state.gameState.road_building_edges.length > 0
+        ? state.gameState.road_building_edges
+        : computeFallbackRoadEdges(
+            state.gameState,
+            state.gameState.current_color
+          );
+    plannedEdges.forEach((edge) => {
+      edgeActions[`${edge[0]},${edge[1]}`] = [
+        state.gameState!.current_color,
+        "BUILD_ROAD",
+        edge,
+      ];
+    });
+  } else if (state.isBuildingRoad || isServerRoadBuilding) {
     state.gameState.current_playable_actions
       .filter((action) => action[1] === "BUILD_ROAD")
       .forEach((action) => {
@@ -203,11 +243,21 @@ export default function ZoomableBoard({
   const executePlacementAction = useCallback(
     async (action: GameAction) => {
       setPendingPlacement(null);
+      if (state.isPlanningRoadBuilding && action[1] === "BUILD_ROAD") {
+        // Consume the Road Building card ONLY when the player actually commits the 1st free road
+        await postAction(gameId, [action[0], "PLAY_ROAD_BUILDING", null]);
+      }
       const nextState = await postAction(gameId, action);
       dispatch({ type: ACTIONS.SET_GAME_STATE, data: nextState });
       dispatchSnackbar(enqueueSnackbar, closeSnackbar, nextState);
     },
-    [gameId, dispatch, enqueueSnackbar, closeSnackbar]
+    [
+      gameId,
+      state.isPlanningRoadBuilding,
+      dispatch,
+      enqueueSnackbar,
+      closeSnackbar,
+    ]
   );
 
   const commitRobberPlacement = useCallback(
@@ -535,10 +585,15 @@ export default function ZoomableBoard({
                               "Confirmar construção de Aldeia?",
                               "Confirm Settlement build?"
                             )
-                          : t(
-                              "Confirmar construção de Estrada?",
-                              "Confirm Road build?"
-                            )}
+                          : state.isPlanningRoadBuilding
+                            ? t(
+                                "Confirmar 1ª Estrada Grátis (usará a carta)?",
+                                "Confirm 1st Free Road (plays the card)?"
+                              )
+                            : t(
+                                "Confirmar construção de Estrada?",
+                                "Confirm Road build?"
+                              )}
                   </span>
                   <div className="placement-confirm-bar__actions">
                     <button
