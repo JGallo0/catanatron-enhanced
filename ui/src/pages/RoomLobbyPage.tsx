@@ -37,7 +37,11 @@ import {
   StageEmoteBar,
   StageEmoteBubble,
 } from "../components/avatar3d/StageEmoteControls";
-import { useSharedStageRealtime } from "../hooks/useSharedStageRealtime";
+import {
+  computeAimDirection,
+  useSharedStageRealtime,
+  type StageTargetOption,
+} from "../hooks/useSharedStageRealtime";
 import { getSavedGameSeat, saveGameSeat } from "../utils/seatStorage";
 
 import "./RoomLobbyPage.scss";
@@ -300,6 +304,8 @@ export default function RoomLobbyPage() {
     connected: stageConnected,
     orbitBySeat,
     emoteBySeat,
+    selectedTargetSeat,
+    setSelectedTargetSeat,
     onCooldown: emoteOnCooldown,
     handleSeatOrbitChange,
     triggerEmote,
@@ -342,6 +348,31 @@ export default function RoomLobbyPage() {
         language
       )
     );
+
+  const visualSeatOrder = (room?.seats ?? []).map((s) => s.color);
+  const lobbyTargetOptions: StageTargetOption[] = [];
+  for (const [idx, seat] of (room?.seats ?? []).entries()) {
+    const isOpen = seat.player_key === "HUMAN" && !seat.claimed;
+    if (seat.is_me || isOpen) continue;
+    const pal = colorMeta[seat.color] || {
+      label: seat.color,
+      primary: "#94a3b8",
+    };
+    const labelName = seat.is_bot
+      ? isOfficialBotName(seat.player_name)
+        ? seat.player_name
+        : pickBotNameDeterministic(idx, seat.color)
+      : localizeGuestDisplayName(
+          localizeSeatLabel(seat.player_name, language),
+          language
+        );
+    lobbyTargetOptions.push({
+      color: seat.color,
+      name: labelName,
+      colorHex: pal.primary,
+      isBot: seat.is_bot,
+    });
+  }
 
   return (
     <div
@@ -547,24 +578,41 @@ export default function RoomLobbyPage() {
                         ? t("👤 Conta", "👤 Account")
                         : t("👤 Jogador", "👤 Player");
 
+                const seatEmote = emoteBySeat[seat.color] ?? null;
+                const seatAimDirection = seatEmote
+                  ? computeAimDirection(
+                      visualSeatOrder,
+                      seat.color,
+                      seatEmote.partnerSeatColor
+                    )
+                  : 0;
+                const isSelectedTarget =
+                  Boolean(selectedTargetSeat) &&
+                  selectedTargetSeat === seat.color;
+                const isTargetHit = seatEmote?.role === "target";
+
                 return (
                   <div
                     key={seat.color}
                     className={`lobby-lineup-slot ${
                       seat.is_me ? "lobby-lineup-slot--me" : ""
-                    } ${isOpenHuman ? "lobby-lineup-slot--open" : ""}`}
+                    } ${isOpenHuman ? "lobby-lineup-slot--open" : ""} ${
+                      isSelectedTarget ? "stage-emote-target-selected" : ""
+                    } ${isTargetHit ? "stage-emote-target-hit" : ""}`}
                     data-testid={`lobby-hero-card-${seat.color}`}
                     style={
                       { "--seat-color": palette.primary } as React.CSSProperties
                     }
                   >
                     <div className="lobby-lineup-slot__stage">
-                      {emoteBySeat[seat.color] && (
+                      {seatEmote && (
                         <StageEmoteBubble
-                          emoteId={emoteBySeat[seat.color].id}
-                          nonce={emoteBySeat[seat.color].nonce}
+                          emoteId={seatEmote.id}
+                          nonce={seatEmote.nonce}
                           language={language}
                           context="lobby"
+                          role={seatEmote.role}
+                          targetName={seatEmote.targetName}
                         />
                       )}
                       {resolvedAvatar ? (
@@ -592,7 +640,16 @@ export default function RoomLobbyPage() {
                             interactive={true}
                             fallbackSize={92}
                             fallbackTestId={`lobby-seat-fallback-${idx}`}
-                            activeEmote={emoteBySeat[seat.color] ?? null}
+                            activeEmote={
+                              seatEmote
+                                ? {
+                                    id: seatEmote.id,
+                                    nonce: seatEmote.nonce,
+                                    role: seatEmote.role,
+                                    aimDirection: seatAimDirection,
+                                  }
+                                : null
+                            }
                             syncedAngles={orbitBySeat[seat.color] ?? null}
                             onOrbitChange={
                               seat.is_me
@@ -720,6 +777,9 @@ export default function RoomLobbyPage() {
                 context="lobby"
                 connected={stageConnected}
                 onCooldown={emoteOnCooldown}
+                targets={lobbyTargetOptions}
+                selectedTargetColor={selectedTargetSeat}
+                onSelectTarget={setSelectedTargetSeat}
                 onTrigger={triggerEmote}
               />
             )}

@@ -20,7 +20,11 @@ import {
   StageEmoteBar,
   StageEmoteBubble,
 } from "./avatar3d/StageEmoteControls";
-import { useSharedStageRealtime } from "../hooks/useSharedStageRealtime";
+import {
+  computeAimDirection,
+  useSharedStageRealtime,
+  type StageTargetOption,
+} from "../hooks/useSharedStageRealtime";
 import "./VictoryScreenOverlay.scss";
 
 const LazyAvatar3DCanvas = lazy(() => import("./avatar3d/Avatar3DCanvas"));
@@ -30,6 +34,7 @@ type RankedPlayerEntry = {
   rank: number;
   isWinner: boolean;
   isMySeat: boolean;
+  isBot: boolean;
   name: string;
   colorHex: string;
   colorGlow: string;
@@ -250,6 +255,7 @@ export default function VictoryScreenOverlay({
         rank: 1,
         isWinner: color === winningColor,
         isMySeat,
+        isBot,
         name,
         colorHex: meta?.primary || "#f59e0b",
         colorGlow: meta?.glow || "rgba(250, 204, 21, 0.45)",
@@ -333,6 +339,8 @@ export default function VictoryScreenOverlay({
     connected: stageConnected,
     orbitBySeat,
     emoteBySeat,
+    selectedTargetSeat,
+    setSelectedTargetSeat,
     onCooldown: emoteOnCooldown,
     handleSeatOrbitChange,
     triggerEmote,
@@ -342,6 +350,28 @@ export default function VictoryScreenOverlay({
     myDisplayName: localPlayerEntry?.name ?? null,
     enabled: Boolean(winningColor && victoryStageTopic),
   });
+
+  const visualSeatOrder = useMemo(
+    () => [
+      ...leftWing.map((p) => p.color),
+      ...(winner ? [winner.color] : []),
+      ...rightWing.map((p) => p.color),
+    ],
+    [leftWing, winner, rightWing]
+  );
+
+  const victoryTargetOptions = useMemo<StageTargetOption[]>(
+    () =>
+      rankedPlayers
+        .filter((p) => p.color !== effectiveMySeatColor)
+        .map((p) => ({
+          color: p.color,
+          name: p.name,
+          colorHex: p.colorHex,
+          isBot: p.isBot,
+        })),
+    [rankedPlayers, effectiveMySeatColor]
+  );
 
   if (!winningColor || !winner) return null;
 
@@ -462,6 +492,11 @@ export default function VictoryScreenOverlay({
         <div
           className={cn("victory-throne-member__avatar-stage", {
             "victory-throne-member__avatar-stage--throne": isWinner,
+            "stage-emote-target-selected":
+              Boolean(selectedTargetSeat) &&
+              selectedTargetSeat === player.color,
+            "stage-emote-target-hit":
+              emoteBySeat[player.color]?.role === "target",
           })}
         >
           {emoteBySeat[player.color] && (
@@ -470,6 +505,8 @@ export default function VictoryScreenOverlay({
               nonce={emoteBySeat[player.color].nonce}
               language={language}
               context="victory"
+              role={emoteBySeat[player.color].role}
+              targetName={emoteBySeat[player.color].targetName}
               compact={!isWinner}
             />
           )}
@@ -498,7 +535,20 @@ export default function VictoryScreenOverlay({
               className={cn("victory-throne-member__canvas3d", {
                 "victory-throne-member__canvas3d--throne": isWinner,
               })}
-              activeEmote={emoteBySeat[player.color] ?? null}
+              activeEmote={
+                emoteBySeat[player.color]
+                  ? {
+                      id: emoteBySeat[player.color].id,
+                      nonce: emoteBySeat[player.color].nonce,
+                      role: emoteBySeat[player.color].role,
+                      aimDirection: computeAimDirection(
+                        visualSeatOrder,
+                        player.color,
+                        emoteBySeat[player.color].partnerSeatColor
+                      ),
+                    }
+                  : null
+              }
               syncedAngles={orbitBySeat[player.color] ?? null}
               onOrbitChange={
                 player.color === effectiveMySeatColor
@@ -913,6 +963,9 @@ export default function VictoryScreenOverlay({
             context="victory"
             connected={stageConnected}
             onCooldown={emoteOnCooldown}
+            targets={victoryTargetOptions}
+            selectedTargetColor={selectedTargetSeat}
+            onSelectTarget={setSelectedTargetSeat}
             onTrigger={triggerEmote}
           />
         )}

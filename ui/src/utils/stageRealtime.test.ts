@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   STAGE_EMOTES,
   getStageEmotePhrase,
+  getStageTargetReaction,
   isValidStageEmoteId,
 } from "./stageEmotes";
+import { computeAimDirection } from "../hooks/useSharedStageRealtime";
 import {
   applyRigEmoteAnimation,
   createEmoteBurstEffect,
@@ -49,30 +51,45 @@ import {
 } from "./stageRealtime";
 
 describe("stageEmotes & emoteAnimator", () => {
-  test("provides 6 distinct localized emotes with lobby and victory phrases", () => {
+  test("provides 6 distinct localized emotes with lobby, victory, targeted phrases, and target reactions", () => {
     expect(STAGE_EMOTES).toHaveLength(6);
     for (const emote of STAGE_EMOTES) {
       expect(isValidStageEmoteId(emote.id)).toBe(true);
       expect(getStageEmotePhrase(emote.id, "pt", "lobby").length).toBeGreaterThan(2);
       expect(getStageEmotePhrase(emote.id, "en", "victory").length).toBeGreaterThan(2);
+      expect(getStageEmotePhrase(emote.id, "pt", "lobby", "Creitu")).toContain("Creitu");
+      expect(getStageEmotePhrase(emote.id, "en", "victory", "Angelim")).toContain("Angelim");
+      const reaction = getStageTargetReaction(emote.id, "pt");
+      expect(reaction.emoji.length).toBeGreaterThan(0);
+      expect(reaction.text.length).toBeGreaterThan(1);
     }
     expect(isValidStageEmoteId("unknown_taunt")).toBe(false);
     expect(isValidStageEmoteId(null)).toBe(false);
+    expect(computeAimDirection(["RED", "BLUE", "WHITE", "ORANGE"], "RED", "WHITE")).toBe(1);
+    expect(computeAimDirection(["RED", "BLUE", "WHITE", "ORANGE"], "ORANGE", "BLUE")).toBe(-1);
+    expect(computeAimDirection(["RED", "BLUE"], "RED", null)).toBe(0);
   });
 
-  test("animates all 6 emotes smoothly on a 3D rig and builds/updates particle bursts", () => {
+  test("animates all 6 emotes smoothly on both sender (aimed) and target rigs with particle bursts", () => {
     const rig = createAvatarRig();
     for (const emote of STAGE_EMOTES) {
-      const active = { id: emote.id, startedAtMs: 1000, durationMs: emote.durationMs };
-      expect(applyRigEmoteAnimation(rig, active, 1500)).toBe(true);
-      // Completing the emote restores base transform and returns false
-      expect(applyRigEmoteAnimation(rig, active, 1000 + emote.durationMs + 50)).toBe(false);
-      expect(rig.riderPivot.position.y).toBeCloseTo(rig.baseRiderPos[1]);
+      for (const role of ["sender", "target"] as const) {
+        const active = {
+          id: emote.id,
+          startedAtMs: 1000,
+          durationMs: emote.durationMs,
+          role,
+          aimDirection: (role === "sender" ? 1 : -1) as -1 | 0 | 1,
+        };
+        expect(applyRigEmoteAnimation(rig, active, 1500)).toBe(true);
+        expect(applyRigEmoteAnimation(rig, active, 1000 + emote.durationMs + 50)).toBe(false);
+        expect(rig.riderPivot.position.y).toBeCloseTo(rig.baseRiderPos[1]);
 
-      const burst = createEmoteBurstEffect(emote.id);
-      expect(burst.children.length).toBeGreaterThanOrEqual(8);
-      updateEmoteBurstEffect(burst, 0.5, 0.25);
-      disposeObjectTree(burst);
+        const burst = createEmoteBurstEffect(emote.id, { role, aimDirection: active.aimDirection });
+        expect(burst.children.length).toBeGreaterThanOrEqual(8);
+        updateEmoteBurstEffect(burst, 0.5, 0.25);
+        disposeObjectTree(burst);
+      }
     }
     disposeObjectTree(rig.root);
   });
@@ -128,8 +145,12 @@ describe("stageRealtime Broadcast channel", () => {
       expect.objectContaining({ type: "broadcast", event: "sync_request" })
     );
 
-    // Send emote
-    ch.sendEmote("RED", "celebrate", "pomba");
+    // Send targeted emote (to a specific human or bot seat)
+    ch.sendEmote("RED", "celebrate", {
+      senderName: "pomba",
+      targetSeatColor: "ORANGE",
+      targetName: "Creitu",
+    });
     expect(mockSend).toHaveBeenCalledWith(
       expect.objectContaining({
         type: "broadcast",
@@ -138,6 +159,8 @@ describe("stageRealtime Broadcast channel", () => {
           seatColor: "RED",
           emoteId: "celebrate",
           senderName: "pomba",
+          targetSeatColor: "ORANGE",
+          targetName: "Creitu",
         }),
       })
     );
@@ -155,14 +178,26 @@ describe("stageRealtime Broadcast channel", () => {
     );
 
     mockBroadcastHandlers.get("emote")?.({
-      payload: { seatColor: "BLUE", emoteId: "boo", senderId: "peer-1", ts: 102 },
+      payload: {
+        seatColor: "BLUE",
+        emoteId: "boo",
+        senderId: "peer-1",
+        targetSeatColor: "RED",
+        targetName: "pomba",
+        ts: 102,
+      },
     });
     mockBroadcastHandlers.get("emote")?.({
       payload: { seatColor: "BLUE", emoteId: "invalid_id", senderId: "peer-1", ts: 103 },
     });
     expect(onEmote).toHaveBeenCalledTimes(1);
     expect(onEmote).toHaveBeenCalledWith(
-      expect.objectContaining({ seatColor: "BLUE", emoteId: "boo" })
+      expect.objectContaining({
+        seatColor: "BLUE",
+        emoteId: "boo",
+        targetSeatColor: "RED",
+        targetName: "pomba",
+      })
     );
 
     // Peer joining asks for sync_request -> responds with local orbit snapshot

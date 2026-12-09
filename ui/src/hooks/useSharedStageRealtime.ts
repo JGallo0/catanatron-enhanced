@@ -8,6 +8,7 @@ import {
   createStageChannel,
   type StageChannelHandle,
 } from "../utils/stageRealtime";
+import type { EmoteActorRole } from "../components/avatar3d/emoteAnimator";
 
 export type SeatOrbitState = {
   yaw: number;
@@ -18,11 +19,36 @@ export type SeatOrbitState = {
 export type SeatActiveEmote = {
   id: StageEmoteId;
   nonce: number;
+  role: EmoteActorRole;
   senderName?: string;
+  targetSeatColor?: string | null;
+  targetName?: string | null;
+  /** The other seat involved in a targeted interaction (used to compute left/right 3D aim direction) */
+  partnerSeatColor?: string | null;
   expiresAt: number;
 };
 
+export type StageTargetOption = {
+  color: string;
+  name: string;
+  colorHex: string;
+  isBot?: boolean;
+};
+
 const EMOTE_COOLDOWN_MS = 1400;
+const TARGET_IMPACT_DELAY_MS = 320;
+
+export function computeAimDirection(
+  visualOrder: readonly string[],
+  actorColor: string,
+  partnerColor?: string | null
+): -1 | 0 | 1 {
+  if (!partnerColor || partnerColor === actorColor) return 0;
+  const fromIdx = visualOrder.indexOf(actorColor);
+  const toIdx = visualOrder.indexOf(partnerColor);
+  if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return 0;
+  return toIdx > fromIdx ? 1 : -1;
+}
 
 export function useSharedStageRealtime({
   topic,
@@ -42,6 +68,9 @@ export function useSharedStageRealtime({
   const [emoteBySeat, setEmoteBySeat] = useState<
     Record<string, SeatActiveEmote>
   >({});
+  const [selectedTargetSeat, setSelectedTargetSeat] = useState<string | null>(
+    null
+  );
   const [onCooldown, setOnCooldown] = useState(false);
 
   const channelRef = useRef<StageChannelHandle | null>(null);
@@ -54,21 +83,25 @@ export function useSharedStageRealtime({
   const clearTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>(
     {}
   );
+  const impactTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>(
+    {}
+  );
   const cooldownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const applySeatEmote = useCallback(
-    (seatColor: string, emoteId: StageEmoteId, senderName?: string) => {
-      const def = STAGE_EMOTE_MAP[emoteId];
-      if (!def) return;
+  const scheduleSeatEmote = useCallback(
+    (
+      seatColor: string,
+      entry: Omit<SeatActiveEmote, "nonce" | "expiresAt">,
+      durationMs: number
+    ) => {
       nonceRef.current += 1;
       const nonce = nonceRef.current;
-      const expiresAt = Date.now() + def.durationMs;
+      const expiresAt = Date.now() + durationMs;
 
       setEmoteBySeat((prev) => ({
         ...prev,
-        [seatColor]: { id: emoteId, nonce, senderName, expiresAt },
+        [seatColor]: { ...entry, nonce, expiresAt },
       }));
-      playStageEmoteSound(emoteId);
 
       const prevTimer = clearTimersRef.current[seatColor];
       if (prevTimer) clearTimeout(prevTimer);
@@ -81,9 +114,65 @@ export function useSharedStageRealtime({
           return next;
         });
         delete clearTimersRef.current[seatColor];
-      }, def.durationMs + 120);
+      }, durationMs + 120);
     },
     []
+  );
+
+  const applySeatEmote = useCallback(
+    (
+      seatColor: string,
+      emoteId: StageEmoteId,
+      options?: {
+        senderName?: string;
+        targetSeatColor?: string | null;
+        targetName?: string | null;
+      }
+    ) => {
+      const def = STAGE_EMOTE_MAP[emoteId];
+      if (!def) return;
+      const targetColor =
+        options?.targetSeatColor && options.targetSeatColor !== seatColor
+          ? options.targetSeatColor
+          : null;
+
+      scheduleSeatEmote(
+        seatColor,
+        {
+          id: emoteId,
+          role: "sender",
+          senderName: options?.senderName,
+          targetSeatColor: targetColor,
+          targetName: targetColor ? options?.targetName ?? null : null,
+          partnerSeatColor: targetColor,
+        },
+        def.durationMs
+      );
+      playStageEmoteSound(emoteId);
+
+      // Trigger synchronized 3D reaction on the targeted human or bot after projectile/gesture travel delay
+      if (targetColor) {
+        const prevImpact = impactTimersRef.current[targetColor];
+        if (prevImpact) clearTimeout(prevImpact);
+        const targetDuration = Math.max(1700, def.durationMs - 450);
+        impactTimersRef.current[targetColor] = setTimeout(() => {
+          delete impactTimersRef.current[targetColor];
+          scheduleSeatEmote(
+            targetColor,
+            {
+              id: emoteId,
+              role: "target",
+              senderName: options?.senderName,
+              targetSeatColor: targetColor,
+              targetName: options?.targetName ?? null,
+              partnerSeatColor: seatColor,
+            },
+            targetDuration
+          );
+        }, TARGET_IMPACT_DELAY_MS);
+      }
+    },
+    [scheduleSeatEmote]
   );
 
   useEffect(() => {
@@ -105,7 +194,11 @@ export function useSharedStageRealtime({
         }));
       },
       onEmote: (payload) => {
-        applySeatEmote(payload.seatColor, payload.emoteId, payload.senderName);
+        applySeatEmote(payload.seatColor, payload.emoteId, {
+          senderName: payload.senderName,
+          targetSeatColor: payload.targetSeatColor,
+          targetName: payload.targetName,
+        });
       },
       onStatusChange: (isLive) => {
         setConnected(isLive);
@@ -127,6 +220,8 @@ export function useSharedStageRealtime({
     return () => {
       Object.values(clearTimersRef.current).forEach(clearTimeout);
       clearTimersRef.current = {};
+      Object.values(impactTimersRef.current).forEach(clearTimeout);
+      impactTimersRef.current = {};
       if (cooldownTimerRef.current) {
         clearTimeout(cooldownTimerRef.current);
         cooldownTimerRef.current = null;
@@ -148,14 +243,25 @@ export function useSharedStageRealtime({
   );
 
   const triggerEmote = useCallback(
-    (emoteId: StageEmoteId) => {
+    (
+      emoteId: StageEmoteId,
+      target?: { color: string; name: string } | null
+    ) => {
       if (!mySeatColor || onCooldown) return;
-      applySeatEmote(mySeatColor, emoteId, myDisplayName ?? undefined);
-      channelRef.current?.sendEmote(
-        mySeatColor,
-        emoteId,
-        myDisplayName ?? undefined
-      );
+      const targetSeatColor =
+        target?.color && target.color !== mySeatColor ? target.color : null;
+      const targetName = targetSeatColor ? target?.name ?? null : null;
+
+      applySeatEmote(mySeatColor, emoteId, {
+        senderName: myDisplayName ?? undefined,
+        targetSeatColor,
+        targetName,
+      });
+      channelRef.current?.sendEmote(mySeatColor, emoteId, {
+        senderName: myDisplayName ?? undefined,
+        targetSeatColor,
+        targetName,
+      });
       setOnCooldown(true);
       if (cooldownTimerRef.current) clearTimeout(cooldownTimerRef.current);
       cooldownTimerRef.current = setTimeout(() => {
@@ -170,6 +276,8 @@ export function useSharedStageRealtime({
     connected,
     orbitBySeat,
     emoteBySeat,
+    selectedTargetSeat,
+    setSelectedTargetSeat,
     onCooldown,
     handleSeatOrbitChange,
     triggerEmote,

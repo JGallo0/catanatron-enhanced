@@ -19,6 +19,13 @@ export type StageEmoteDefinition = {
   phraseEn: string;
   victoryPhrasePt?: string;
   victoryPhraseEn?: string;
+  targetedPhrasePt: (target: string) => string;
+  targetedPhraseEn: (target: string) => string;
+  targetedVictoryPhrasePt?: (target: string) => string;
+  targetedVictoryPhraseEn?: (target: string) => string;
+  targetReactionEmoji: string;
+  targetReactionPt: string;
+  targetReactionEn: string;
   accentHex: string;
   particleHex: string;
   durationMs: number;
@@ -34,6 +41,13 @@ export const STAGE_EMOTES: readonly StageEmoteDefinition[] = [
     phraseEn: "Greetings, island!",
     victoryPhrasePt: "Bom jogo a todos!",
     victoryPhraseEn: "GG everyone!",
+    targetedPhrasePt: (t) => `E aí, ${t}!`,
+    targetedPhraseEn: (t) => `Hey there, ${t}!`,
+    targetedVictoryPhrasePt: (t) => `Bom jogo, ${t}!`,
+    targetedVictoryPhraseEn: (t) => `Good game, ${t}!`,
+    targetReactionEmoji: "👋",
+    targetReactionPt: "Salve!",
+    targetReactionEn: "Hey!",
     accentHex: "#38bdf8",
     particleHex: "#7dd3fc",
     durationMs: 2400,
@@ -47,6 +61,13 @@ export const STAGE_EMOTES: readonly StageEmoteDefinition[] = [
     phraseEn: "Haha! Bring it on!",
     victoryPhrasePt: "Fácil demais! 😂",
     victoryPhraseEn: "Too easy! 😂",
+    targetedPhrasePt: (t) => `Haha, prepara, ${t}!`,
+    targetedPhraseEn: (t) => `Haha, watch out ${t}!`,
+    targetedVictoryPhrasePt: (t) => `Fácil demais, ${t}! 😂`,
+    targetedVictoryPhraseEn: (t) => `Too easy, ${t}! 😂`,
+    targetReactionEmoji: "😤",
+    targetReactionPt: "Quero ver na mesa!",
+    targetReactionEn: "We'll see!",
     accentHex: "#facc15",
     particleHex: "#fde047",
     durationMs: 2500,
@@ -60,6 +81,13 @@ export const STAGE_EMOTES: readonly StageEmoteDefinition[] = [
     phraseEn: "This island is mine!",
     victoryPhrasePt: "Quero revanche já!",
     victoryPhraseEn: "Rematch right now!",
+    targetedPhrasePt: (t) => `Duelo marcado, ${t}!`,
+    targetedPhraseEn: (t) => `You're on, ${t}!`,
+    targetedVictoryPhrasePt: (t) => `Revanche já, ${t}!`,
+    targetedVictoryPhraseEn: (t) => `Rematch now, ${t}!`,
+    targetReactionEmoji: "⚡",
+    targetReactionPt: "Aceito o desafio!",
+    targetReactionEn: "Challenge accepted!",
     accentHex: "#f97316",
     particleHex: "#fb923c",
     durationMs: 2500,
@@ -73,6 +101,13 @@ export const STAGE_EMOTES: readonly StageEmoteDefinition[] = [
     phraseEn: "Bravo... 👏",
     victoryPhrasePt: "Palmas pro campeão... 👏",
     victoryPhraseEn: "Claps for the champ... 👏",
+    targetedPhrasePt: (t) => `Bravo, ${t}... 👏`,
+    targetedPhraseEn: (t) => `Bravo, ${t}... 👏`,
+    targetedVictoryPhrasePt: (t) => `Parabéns, ${t}... 👏`,
+    targetedVictoryPhraseEn: (t) => `Congrats, ${t}... 👏`,
+    targetReactionEmoji: "🙇",
+    targetReactionPt: "Obrigado!",
+    targetReactionEn: "Thank you!",
     accentHex: "#a78bfa",
     particleHex: "#c4b5fd",
     durationMs: 2400,
@@ -86,6 +121,13 @@ export const STAGE_EMOTES: readonly StageEmoteDefinition[] = [
     phraseEn: "The throne awaits!",
     victoryPhrasePt: "Rei da Ilha! 👑",
     victoryPhraseEn: "Ruler of the Isle! 👑",
+    targetedPhrasePt: (t) => `Aprende aí, ${t}! 👑`,
+    targetedPhraseEn: (t) => `Take notes, ${t}! 👑`,
+    targetedVictoryPhrasePt: (t) => `Respeita o trono, ${t}! 👑`,
+    targetedVictoryPhraseEn: (t) => `Bow to the crown, ${t}! 👑`,
+    targetReactionEmoji: "✨",
+    targetReactionPt: "Que cena!",
+    targetReactionEn: "What a show!",
     accentHex: "#fbbf24",
     particleHex: "#fcd34d",
     durationMs: 2800,
@@ -99,6 +141,13 @@ export const STAGE_EMOTES: readonly StageEmoteDefinition[] = [
     phraseEn: "Robber!! 🍅",
     victoryPhrasePt: "Foi na sorte!! 🍅",
     victoryPhraseEn: "Pure luck!! 🍅",
+    targetedPhrasePt: (t) => `Toma essa, ${t}!! 🍅`,
+    targetedPhraseEn: (t) => `Take that, ${t}!! 🍅`,
+    targetedVictoryPhrasePt: (t) => `Foi na sorte, ${t}!! 🍅`,
+    targetedVictoryPhraseEn: (t) => `Pure luck, ${t}!! 🍅`,
+    targetReactionEmoji: "💥",
+    targetReactionPt: "Ei! Tomate não!!",
+    targetReactionEn: "Hey! Not tomatoes!!",
     accentHex: "#ef4444",
     particleHex: "#f87171",
     durationMs: 2500,
@@ -121,15 +170,38 @@ export function isValidStageEmoteId(value: unknown): value is StageEmoteId {
 export function getStageEmotePhrase(
   emoteId: StageEmoteId,
   language: "pt" | "en",
-  context: StageContextKind = "lobby"
+  context: StageContextKind = "lobby",
+  targetName?: string | null
 ): string {
   const def = STAGE_EMOTE_MAP[emoteId];
+  const cleanTarget = targetName?.trim();
+  if (cleanTarget) {
+    if (context === "victory") {
+      return language === "pt"
+        ? (def.targetedVictoryPhrasePt ?? def.targetedPhrasePt)(cleanTarget)
+        : (def.targetedVictoryPhraseEn ?? def.targetedPhraseEn)(cleanTarget);
+    }
+    return language === "pt"
+      ? def.targetedPhrasePt(cleanTarget)
+      : def.targetedPhraseEn(cleanTarget);
+  }
   if (context === "victory") {
     return language === "pt"
       ? def.victoryPhrasePt ?? def.phrasePt
       : def.victoryPhraseEn ?? def.phraseEn;
   }
   return language === "pt" ? def.phrasePt : def.phraseEn;
+}
+
+export function getStageTargetReaction(
+  emoteId: StageEmoteId,
+  language: "pt" | "en"
+): { emoji: string; text: string } {
+  const def = STAGE_EMOTE_MAP[emoteId];
+  return {
+    emoji: def.targetReactionEmoji,
+    text: language === "pt" ? def.targetReactionPt : def.targetReactionEn,
+  };
 }
 
 let emoteAudioCtx: AudioContext | null = null;
