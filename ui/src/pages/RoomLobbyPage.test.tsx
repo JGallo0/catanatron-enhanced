@@ -405,4 +405,72 @@ describe("RoomLobbyPage", () => {
       expect(screen.getByText("Mesa da Partida")).toBeInTheDocument();
     });
   }, 15000);
+
+  test("shows League roster banner and blocks starting until all league members are seated", async () => {
+    localStorage.setItem("catan_room_token_LG7777", "tok_host_lg");
+
+    const waitingLeagueRoom: RoomState = {
+      room_code: "LG7777",
+      status: "WAITING",
+      game_id: null,
+      is_host: true,
+      my_color: "RED",
+      league_info: {
+        id: "league-founders",
+        name: "Liga João & Angelin",
+        invite_code: "LG-112233",
+        member_count: 2,
+        seated_count: 1,
+        members: [
+          { username: "joao", display_name: "João", seated: true },
+          { username: "angelin", display_name: "Angelin", seated: false },
+        ],
+        missing_members: ["Angelin"],
+        outsiders: [],
+        has_guest_or_open: true,
+        all_members_seated: false,
+      },
+      config: {
+        map_template: "BASE",
+        vps_to_win: 10,
+        discard_limit: 7,
+        friendly_robber: false,
+        league_id: "league-founders",
+        league_name: "Liga João & Angelin",
+        is_friendly: false,
+      },
+      seats: [
+        {
+          color: "RED",
+          player_key: "HUMAN",
+          player_name: "João",
+          is_bot: false,
+          claimed: true,
+          is_me: true,
+          seat_kind: "USER",
+          username: "joao",
+        },
+        {
+          color: "BLUE",
+          player_key: "HUMAN",
+          player_name: "Assento livre",
+          is_bot: false,
+          claimed: false,
+          is_me: false,
+          seat_kind: "GUEST",
+          username: null,
+        },
+      ],
+    };
+
+    vi.mocked(getRoom).mockResolvedValue(waitingLeagueRoom);
+    renderLobby("LG7777");
+
+    const banner = await screen.findByTestId("lobby-league-banner");
+    expect(banner).toHaveTextContent(/Liga João & Angelin/i);
+    expect(banner).toHaveTextContent(/Angelin/i);
+    expect(
+      screen.getByRole("button", { name: /Aguardando Liga \(1\/2\)/i })
+    ).toBeDisabled();
+  }, 15000);
 });

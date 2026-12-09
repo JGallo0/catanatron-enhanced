@@ -608,6 +608,12 @@
   }
 }
 
+.lobby-friendly-banner {
+  background: rgba(12, 30, 52, 0.86);
+  border: 1.5px solid rgba(96, 165, 250, 0.55);
+  box-shadow: 0 10px 26px rgba(2, 6, 23, 0.52);
+}
+
 .lobby-lineup-pill__resume-row {
   display: flex;
   align-items: center;

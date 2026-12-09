@@ -339,6 +339,48 @@ export type BotDifficulty = "easy" | "medium" | "hard";
 export type BotSpeed = "slow" | "normal" | "fast" | "turbo";
 export type DiceMode = "random" | "balanced";
 
+export type LeagueMember = {
+  username: string;
+  display_name: string;
+  role: "OWNER" | "MEMBER";
+  avatar_config?: Partial<AvatarConfig> | null;
+  joined_at?: number;
+};
+
+export type LeagueSummary = {
+  id: string;
+  name: string;
+  invite_code: string;
+  created_by: string | null;
+  created_at: number;
+  member_count: number;
+  max_members: number;
+  can_play: boolean;
+  is_owner: boolean;
+  matches_count: number;
+  members: LeagueMember[];
+};
+
+export type RoomLeagueMemberStatus = {
+  username: string;
+  display_name: string;
+  avatar_config?: Partial<AvatarConfig> | null;
+  seated: boolean;
+};
+
+export type RoomLeagueInfo = {
+  id: string;
+  name: string;
+  invite_code: string;
+  member_count: number;
+  seated_count: number;
+  members: RoomLeagueMemberStatus[];
+  missing_members: string[];
+  outsiders: string[];
+  has_guest_or_open: boolean;
+  all_members_seated: boolean;
+};
+
 export type RoomState = {
   room_code: string;
   status: "WAITING" | "IN_PROGRESS" | "PAUSED";
@@ -347,6 +389,7 @@ export type RoomState = {
   my_color: Color | null;
   all_humans_present?: boolean;
   saved_info?: RoomSavedInfo;
+  league_info?: RoomLeagueInfo | null;
   config: {
     map_template: "BASE" | "MINI" | "TOURNAMENT";
     vps_to_win: number;
@@ -355,6 +398,9 @@ export type RoomState = {
     bot_difficulty?: BotDifficulty;
     bot_speed?: BotSpeed;
     dice_mode?: DiceMode;
+    league_id?: string | null;
+    league_name?: string | null;
+    is_friendly?: boolean;
     created_at?: number;
   };
   seats: RoomSeat[];
@@ -472,6 +518,8 @@ export type LeaderboardBundle = {
   season: string;
   active_season: string;
   seasons: SeasonInfo[];
+  league_id?: string | null;
+  league?: LeagueSummary | null;
   leaderboard: LeaderboardEntry[];
   wins_humans: LeaderboardEntry[];
   wins_all: LeaderboardEntry[];
@@ -494,6 +542,9 @@ export type MatchParticipant = {
 export type MatchRecord = {
   game_id: string;
   room_code?: string | null;
+  league_id?: string | null;
+  league_name?: string | null;
+  is_ranked?: boolean;
   mode: "SOLO" | "MULTIPLAYER";
   map_template: string;
   vps_to_win: number;
