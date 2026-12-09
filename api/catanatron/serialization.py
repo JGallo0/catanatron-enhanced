@@ -496,6 +496,14 @@ def web_view(game, perspective=None) -> dict:
     winner = game.winning_color()
     view = client_view(state_to_json(game), perspective)
     view.update(geometry(game))
+    road_building_edges = []
+    if any(a.action_type == ActionType.PLAY_ROAD_BUILDING for a in game.playable_actions):
+        from catanatron.models.actions import road_building_possibilities
+
+        road_building_edges = [
+            list(a.value)
+            for a in road_building_possibilities(state, state.current_color(), False)
+        ]
     view.update(
         {
             "current_color": state.current_color().value,
@@ -507,6 +515,7 @@ def web_view(game, perspective=None) -> dict:
             "winning_color": winner.value if winner else None,
             "state_index": len(state.action_records),
             "robber_coordinate": list(state.board.robber_coordinate),
+            "road_building_edges": road_building_edges,
             "longest_roads_by_player": {
                 color.value: get_longest_road_length(state, color)
                 for color in state.colors

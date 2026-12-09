@@ -268,4 +268,65 @@ describe("PlayerTopBar", () => {
     expect(card(1).getByRole("img", { name: "Maior Estrada" })).toBeInTheDocument();
     expect(card(1).getByRole("img", { name: "Maior Exército" })).toBeInTheDocument();
   });
+
+  test("counts own seat dev cards and resources from individual *_IN_HAND keys when NUM_*_IN_HAND is omitted by client_view", () => {
+    // Mirrors exact payload from catanatron.serialization.client_view(doc, perspective="RED"):
+    // P0 (local seat) has individual *_IN_HAND keys and NO P0_NUM_DEVELOPMENT_CARDS_IN_HAND / P0_NUM_RESOURCES_IN_HAND;
+    // P1 (opponent seat) has ONLY P1_NUM_DEVELOPMENT_CARDS_IN_HAND / P1_NUM_RESOURCES_IN_HAND.
+    const gs = makeGameState({
+      colors: ["RED", "BLUE"],
+      bot_colors: ["BLUE"],
+      longest_roads_by_player: { RED: 4, BLUE: 6 },
+      player_state: {
+        P0_ACTUAL_VICTORY_POINTS: 5,
+        P0_VICTORY_POINTS: 4,
+        P0_WOOD_IN_HAND: 2,
+        P0_BRICK_IN_HAND: 1,
+        P0_SHEEP_IN_HAND: 0,
+        P0_WHEAT_IN_HAND: 1,
+        P0_ORE_IN_HAND: 0,
+        P0_KNIGHT_IN_HAND: 1,
+        P0_VICTORY_POINT_IN_HAND: 1,
+        P0_MONOPOLY_IN_HAND: 0,
+        P0_YEAR_OF_PLENTY_IN_HAND: 1,
+        P0_ROAD_BUILDING_IN_HAND: 0,
+        P0_PLAYED_KNIGHT: 2,
+        P0_HAS_ROAD: false,
+        P0_HAS_ARMY: false,
+        P0_SETTLEMENTS_AVAILABLE: 3,
+        P0_CITIES_AVAILABLE: 3,
+        P0_ROADS_AVAILABLE: 11,
+        P1_VICTORY_POINTS: 6,
+        P1_NUM_RESOURCES_IN_HAND: 5,
+        P1_NUM_DEVELOPMENT_CARDS_IN_HAND: 2,
+        P1_PLAYED_KNIGHT: 1,
+        P1_LONGEST_ROAD_LENGTH: 6,
+        P1_HAS_ROAD: true,
+        P1_HAS_ARMY: false,
+        P1_SETTLEMENTS_AVAILABLE: 2,
+        P1_CITIES_AVAILABLE: 3,
+        P1_ROADS_AVAILABLE: 9,
+      },
+    });
+
+    const { container } = render(
+      <StateProvider>
+        <PlayerTopBar gameState={gs} />
+      </StateProvider>
+    );
+
+    const cards = container.querySelectorAll<HTMLElement>(".cu-player-card");
+    const ownCard = cards[0];
+    const oppCard = cards[1];
+
+    // Own seat must show 4 resources, 3 dev cards (1 Knight + 1 VP + 1 YoP), and road length 4
+    expect(ownCard.querySelector(".cu-stat--resources .cu-stat__num")?.textContent).toBe("4");
+    expect(ownCard.querySelector(".cu-stat--devcards .cu-stat__num")?.textContent).toBe("3");
+    expect(ownCard.querySelector(".cu-stat--roads .cu-stat__num")?.textContent).toBe("4");
+
+    // Opponent seat must show 5 resources, 2 dev cards, and road length 6
+    expect(oppCard.querySelector(".cu-stat--resources .cu-stat__num")?.textContent).toBe("5");
+    expect(oppCard.querySelector(".cu-stat--devcards .cu-stat__num")?.textContent).toBe("2");
+    expect(oppCard.querySelector(".cu-stat--roads .cu-stat__num")?.textContent).toBe("6");
+  });
 });

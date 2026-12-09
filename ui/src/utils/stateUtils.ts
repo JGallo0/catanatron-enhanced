@@ -28,15 +28,45 @@ export function playerKey(gameState: GameState, color: Color): string {
   return `P${gameState.colors.indexOf(color)}`;
 }
 
+const RESOURCE_CARDS = ["WOOD", "BRICK", "SHEEP", "WHEAT", "ORE"] as const;
+const DEV_CARDS = [
+  "KNIGHT",
+  "VICTORY_POINT",
+  "MONOPOLY",
+  "YEAR_OF_PLENTY",
+  "ROAD_BUILDING",
+] as const;
+
 export function countPlayerResources(gameState: GameState, color: Color): number {
   const key = playerKey(gameState, color);
-  const total = gameState.player_state[`${key}_NUM_RESOURCES_IN_HAND`];
+  const ps = gameState.player_state;
+  const total = ps[`${key}_NUM_RESOURCES_IN_HAND`];
   if (typeof total === "number") return total;
-  const counts = ["WOOD", "BRICK", "SHEEP", "WHEAT", "ORE"].map((r) => gameState.player_state[`${key}_${r}_IN_HAND`]);
-  // Private hands have only a public total; never treat missing cards as zero.
-  return counts.every((n) => typeof n === "number")
-    ? counts.reduce((sum, n) => sum + n, 0)
-    : Number(gameState.player_state[`${key}_NUM_RESOURCES_IN_HAND`] ?? 0);
+  const counts = RESOURCE_CARDS.map((r) => ps[`${key}_${r}_IN_HAND`]);
+  if (counts.some((n) => typeof n === "number")) {
+    return counts.reduce((sum, n) => sum + (typeof n === "number" ? n : 0), 0);
+  }
+  return 0;
+}
+
+export function countPlayerDevCards(gameState: GameState, color: Color): number {
+  const key = playerKey(gameState, color);
+  const ps = gameState.player_state;
+  const total = ps[`${key}_NUM_DEVELOPMENT_CARDS_IN_HAND`];
+  if (typeof total === "number") return total;
+  const counts = DEV_CARDS.map((card) => ps[`${key}_${card}_IN_HAND`]);
+  if (counts.some((n) => typeof n === "number")) {
+    return counts.reduce((sum, n) => sum + (typeof n === "number" ? n : 0), 0);
+  }
+  return 0;
+}
+
+export function getPlayerRoadLength(gameState: GameState, color: Color): number {
+  const key = playerKey(gameState, color);
+  const fromState = gameState.player_state[`${key}_LONGEST_ROAD_LENGTH`];
+  if (typeof fromState === "number") return fromState;
+  const computed = gameState.longest_roads_by_player?.[color];
+  return typeof computed === "number" ? computed : 0;
 }
 
 export function getHumanColor(

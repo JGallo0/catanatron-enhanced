@@ -1183,6 +1183,8 @@ function recomputeScoresAndPlayableActions(game: StoredLocalGame) {
   if (game.isRoadBuilding && (game.freeRoadsAvailable ?? 0) > 0) {
     if (openRoadEdges.length > 0) {
       state.is_road_building = true;
+      state.free_roads_available = game.freeRoadsAvailable ?? 0;
+      state.road_building_edges = [];
       state.current_playable_actions = openRoadEdges.map(
         (e) => [color, "BUILD_ROAD", e.id] as GameAction
       );
@@ -1191,6 +1193,9 @@ function recomputeScoresAndPlayableActions(game: StoredLocalGame) {
     game.isRoadBuilding = false;
     game.freeRoadsAvailable = 0;
     state.is_road_building = false;
+    state.free_roads_available = 0;
+  } else {
+    state.free_roads_available = 0;
   }
 
   const canPlayDevCard = (card: DevelopmentCard) => {
@@ -1206,6 +1211,9 @@ function recomputeScoresAndPlayableActions(game: StoredLocalGame) {
   }
   if (canPlayDevCard("ROAD_BUILDING") && openRoadEdges.length > 0) {
     devActions.push([color, "PLAY_ROAD_BUILDING", null]);
+    state.road_building_edges = openRoadEdges.map((e) => e.id);
+  } else {
+    state.road_building_edges = [];
   }
   if (canPlayDevCard("MONOPOLY")) {
     for (const r of RESOURCES) {

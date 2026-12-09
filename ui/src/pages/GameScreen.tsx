@@ -641,10 +641,24 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
     }
   }, [gameId, replayMode, searchParams, state.perspective, gs, dispatch]);
 
-  // Synchronize perspective to apiClient
+  // Synchronize perspective to apiClient immediately and before the first fetch
+  const lastFetchedPerspectiveRef = useRef<Color | null | undefined>(undefined);
   useEffect(() => {
     setPerspective(state.perspective);
-  }, [state.perspective]);
+    if (
+      !replayMode &&
+      gameId &&
+      lastFetchedPerspectiveRef.current !== undefined &&
+      lastFetchedPerspectiveRef.current !== state.perspective
+    ) {
+      lastFetchedPerspectiveRef.current = state.perspective;
+      void getState(gameId, stateIndex as StateIndex)
+        .then((nextGs) => {
+          dispatch({ type: ACTIONS.SET_GAME_STATE, data: nextGs });
+        })
+        .catch(() => {});
+    }
+  }, [state.perspective, gameId, replayMode, stateIndex, dispatch]);
 
   // Load game state
   useEffect(() => {
@@ -654,6 +668,18 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
 
     let cancelled = false;
     setLoadError(null);
+    if (!replayMode) {
+      const urlSeat = searchParams.get("seat")?.toUpperCase() as Color | undefined;
+      const earlySeat: Color | null =
+        (urlSeat && VALID_COLORS.has(urlSeat) ? urlSeat : null) ??
+        getSavedGameSeat(gameId) ??
+        state.perspective;
+      setPerspective(earlySeat);
+      lastFetchedPerspectiveRef.current = earlySeat;
+    } else {
+      setPerspective(null);
+      lastFetchedPerspectiveRef.current = null;
+    }
     (async () => {
       try {
         const gameState = await getState(gameId, stateIndex as StateIndex);
