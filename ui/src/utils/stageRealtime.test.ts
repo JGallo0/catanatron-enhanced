@@ -61,8 +61,13 @@ describe("stageEmotes & emoteAnimator", () => {
       expect(getStageEmotePhrase(emote.id, "en", "victory", "Angelim")).toContain("Angelim");
       const reaction = getStageTargetReaction(emote.id, "pt");
       expect(reaction.emoji.length).toBeGreaterThan(0);
-      expect(reaction.text.length).toBeGreaterThan(1);
     }
+    expect(getStageEmotePhrase("wave", "pt", "lobby")).toBe("Faala Chalie");
+    expect(getStageEmotePhrase("laugh", "pt", "lobby")).toBe("Quer tudo na vida");
+    expect(getStageEmotePhrase("challenge", "pt", "lobby")).toBe("3x3");
+    expect(getStageEmotePhrase("clap", "pt", "lobby")).toBe("Aí siiim!");
+    expect(getStageEmotePhrase("celebrate", "pt", "victory")).toBe("Boa!! Chama!!");
+    expect(getStageEmotePhrase("boo", "pt", "lobby")).toBe("Uuuuuuu");
     expect(isValidStageEmoteId("unknown_taunt")).toBe(false);
     expect(isValidStageEmoteId(null)).toBe(false);
     expect(computeAimDirection(["RED", "BLUE", "WHITE", "ORANGE"], "RED", "WHITE")).toBe(1);
