@@ -29,6 +29,13 @@ import "./VictoryScreenOverlay.scss";
 
 const LazyAvatar3DCanvas = lazy(() => import("./avatar3d/Avatar3DCanvas"));
 
+type DevCardCounts = {
+  KNIGHT: number;
+  MONOPOLY: number;
+  YEAR_OF_PLENTY: number;
+  ROAD_BUILDING: number;
+};
+
 type RankedPlayerEntry = {
   color: Color;
   rank: number;
@@ -40,12 +47,15 @@ type RankedPlayerEntry = {
   colorGlow: string;
   colorLabel: string;
   victoryPoints: number;
+  vpBreakdownTitle: string;
   settlementsBuilt: number;
   citiesBuilt: number;
   roadsBuilt: number;
   roadLength: number;
   knightsPlayed: number;
   vpDevCards: number;
+  devCardsInHand: DevCardCounts;
+  devCardsPlayed: DevCardCounts;
   hasLongestRoad: boolean;
   hasLargestArmy: boolean;
   avatarConfig: Partial<AvatarConfig> | Record<string, unknown> | null;
@@ -191,9 +201,6 @@ export default function VictoryScreenOverlay({
         color,
         meta?.label || color
       );
-      const victoryPoints = Number(
-        ps[`${key}_ACTUAL_VICTORY_POINTS`] ?? ps[`${key}_VICTORY_POINTS`] ?? 0
-      );
       const settlementsAvail = Number(
         ps[`${key}_SETTLEMENTS_AVAILABLE`] ?? 5
       );
@@ -211,8 +218,70 @@ export default function VictoryScreenOverlay({
       const vpDevCards =
         Number(ps[`${key}_VICTORY_POINT_IN_HAND`] ?? 0) +
         Number(ps[`${key}_PLAYED_VICTORY_POINT`] ?? 0);
+      const devCardsInHand: DevCardCounts = {
+        KNIGHT: Number(ps[`${key}_KNIGHT_IN_HAND`] ?? 0),
+        MONOPOLY: Number(ps[`${key}_MONOPOLY_IN_HAND`] ?? 0),
+        YEAR_OF_PLENTY: Number(ps[`${key}_YEAR_OF_PLENTY_IN_HAND`] ?? 0),
+        ROAD_BUILDING: Number(ps[`${key}_ROAD_BUILDING_IN_HAND`] ?? 0),
+      };
+      const devCardsPlayed: DevCardCounts = {
+        KNIGHT: knightsPlayed,
+        MONOPOLY: Number(ps[`${key}_PLAYED_MONOPOLY`] ?? 0),
+        YEAR_OF_PLENTY: Number(ps[`${key}_PLAYED_YEAR_OF_PLENTY`] ?? 0),
+        ROAD_BUILDING: Number(ps[`${key}_PLAYED_ROAD_BUILDING`] ?? 0),
+      };
       const hasLongestRoad = Boolean(ps[`${key}_HAS_ROAD`]);
       const hasLargestArmy = Boolean(ps[`${key}_HAS_ARMY`]);
+      const rawActualVps = ps[`${key}_ACTUAL_VICTORY_POINTS`];
+      const rawPublicVps = ps[`${key}_VICTORY_POINTS`];
+      const computedActualVps =
+        settlementsBuilt +
+        citiesBuilt * 2 +
+        (hasLongestRoad ? 2 : 0) +
+        (hasLargestArmy ? 2 : 0) +
+        vpDevCards;
+      const victoryPoints =
+        typeof rawActualVps === "number"
+          ? rawActualVps
+          : typeof rawPublicVps === "number"
+            ? rawPublicVps + vpDevCards
+            : computedActualVps;
+
+      const breakdownParts: string[] = [];
+      if (settlementsBuilt > 0) {
+        breakdownParts.push(
+          t(
+            `${settlementsBuilt} ${settlementsBuilt === 1 ? "Aldeia" : "Aldeias"} (+${settlementsBuilt})`,
+            `${settlementsBuilt} ${settlementsBuilt === 1 ? "Settlement" : "Settlements"} (+${settlementsBuilt})`
+          )
+        );
+      }
+      if (citiesBuilt > 0) {
+        breakdownParts.push(
+          t(
+            `${citiesBuilt} ${citiesBuilt === 1 ? "Cidade" : "Cidades"} (+${citiesBuilt * 2})`,
+            `${citiesBuilt} ${citiesBuilt === 1 ? "City" : "Cities"} (+${citiesBuilt * 2})`
+          )
+        );
+      }
+      if (hasLongestRoad) {
+        breakdownParts.push(t("Maior Estrada (+2)", "Longest Road (+2)"));
+      }
+      if (hasLargestArmy) {
+        breakdownParts.push(t("Maior Exército (+2)", "Largest Army (+2)"));
+      }
+      if (vpDevCards > 0) {
+        breakdownParts.push(
+          t(
+            `${vpDevCards} ${vpDevCards === 1 ? "Carta PV" : "Cartas PV"} (+${vpDevCards})`,
+            `${vpDevCards} ${vpDevCards === 1 ? "VP Card" : "VP Cards"} (+${vpDevCards})`
+          )
+        );
+      }
+      const vpBreakdownTitle =
+        breakdownParts.length > 0
+          ? `${breakdownParts.join(" + ")} = ${victoryPoints} ${t("PV", "VP")}`
+          : `${victoryPoints} ${t("PV", "VP")}`;
 
       const isBot = (gameState.bot_colors || []).includes(color);
       const isTakenOver = isTakenOverSeat(gameState, color);
@@ -261,12 +330,15 @@ export default function VictoryScreenOverlay({
         colorGlow: meta?.glow || "rgba(250, 204, 21, 0.45)",
         colorLabel: meta?.label || color,
         victoryPoints,
+        vpBreakdownTitle,
         settlementsBuilt,
         citiesBuilt,
         roadsBuilt,
         roadLength,
         knightsPlayed,
         vpDevCards,
+        devCardsInHand,
+        devCardsPlayed,
         hasLongestRoad,
         hasLargestArmy,
         avatarConfig,
@@ -582,7 +654,11 @@ export default function VictoryScreenOverlay({
           </div>
 
           <div className="victory-throne-member__vp-row">
-            <span className="victory-throne-member__vp-score">
+            <span
+              className="victory-throne-member__vp-score"
+              title={player.vpBreakdownTitle}
+              data-testid={`victory-vp-score-${player.color}`}
+            >
               <strong>{player.victoryPoints}</strong>{" "}
               <small>{t("PV", "VP")}</small>
             </span>
@@ -602,6 +678,131 @@ export default function VictoryScreenOverlay({
               </span>
             </div>
           </div>
+
+          {(() => {
+            const handMeta: Array<{
+              key: keyof DevCardCounts;
+              icon: string;
+              shortPt: string;
+              shortEn: string;
+              fullPt: string;
+              fullEn: string;
+            }> = [
+              {
+                key: "KNIGHT",
+                icon: "⚔️",
+                shortPt: "Cav.",
+                shortEn: "Knight",
+                fullPt: "Cavaleiro na mão",
+                fullEn: "Knight in hand",
+              },
+              {
+                key: "MONOPOLY",
+                icon: "💰",
+                shortPt: "Monop.",
+                shortEn: "Monop.",
+                fullPt: "Monopólio na mão",
+                fullEn: "Monopoly in hand",
+              },
+              {
+                key: "YEAR_OF_PLENTY",
+                icon: "🌾",
+                shortPt: "Fartura",
+                shortEn: "Plenty",
+                fullPt: "Ano da Abundância na mão",
+                fullEn: "Year of Plenty in hand",
+              },
+              {
+                key: "ROAD_BUILDING",
+                icon: "🛣️",
+                shortPt: "2 Estradas",
+                shortEn: "2 Roads",
+                fullPt: "Construção de Estradas na mão",
+                fullEn: "Road Building in hand",
+              },
+            ];
+            const heldCards = handMeta.filter(
+              (item) => player.devCardsInHand[item.key] > 0
+            );
+            const playedCards = handMeta.filter(
+              (item) => player.devCardsPlayed[item.key] > 0
+            );
+            const hasHeldOrVp = player.vpDevCards > 0 || heldCards.length > 0;
+            const hasPlayed = playedCards.length > 0;
+
+            return (
+              <div
+                className="victory-throne-member__dev-reveal"
+                data-testid={`victory-dev-cards-${player.color}`}
+              >
+                {hasHeldOrVp && (
+                  <div className="victory-throne-member__dev-row">
+                    <span className="victory-throne-member__dev-label">
+                      {t("Na mão:", "Hand:")}
+                    </span>
+                    <div className="victory-throne-member__dev-chips">
+                      {player.vpDevCards > 0 && (
+                        <span
+                          className="victory-throne-member__dev-chip victory-throne-member__dev-chip--vp"
+                          data-testid={`victory-dev-vp-${player.color}`}
+                          title={t(
+                            `${player.vpDevCards} ${player.vpDevCards === 1 ? "Carta de Ponto de Vitória" : "Cartas de Ponto de Vitória"} (+${player.vpDevCards} PV)`,
+                            `${player.vpDevCards} ${player.vpDevCards === 1 ? "Victory Point Card" : "Victory Point Cards"} (+${player.vpDevCards} VP)`
+                          )}
+                        >
+                          🏆 +{player.vpDevCards} {t("PV", "VP")}
+                        </span>
+                      )}
+                      {heldCards.map((item) => {
+                        const count = player.devCardsInHand[item.key];
+                        return (
+                          <span
+                            key={`hand-${item.key}`}
+                            className="victory-throne-member__dev-chip victory-throne-member__dev-chip--hand"
+                            data-testid={`victory-dev-hand-${item.key}-${player.color}`}
+                            title={`${t(item.fullPt, item.fullEn)}: ${count}`}
+                          >
+                            {item.icon} {t(item.shortPt, item.shortEn)}
+                            {count > 1 ? ` ×${count}` : ""}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {hasPlayed && (
+                  <div className="victory-throne-member__dev-row victory-throne-member__dev-row--played">
+                    <span className="victory-throne-member__dev-label">
+                      {t("Jogadas:", "Played:")}
+                    </span>
+                    <div className="victory-throne-member__dev-chips">
+                      {playedCards.map((item) => {
+                        const count = player.devCardsPlayed[item.key];
+                        return (
+                          <span
+                            key={`played-${item.key}`}
+                            className="victory-throne-member__dev-chip victory-throne-member__dev-chip--played"
+                            data-testid={`victory-dev-played-${item.key}-${player.color}`}
+                            title={`${t(item.shortPt, item.shortEn)} (${t("jogadas", "played")}): ${count}`}
+                          >
+                            {item.icon} {t(item.shortPt, item.shortEn)}
+                            {count > 1 ? ` ×${count}` : ""}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {!hasHeldOrVp && !hasPlayed && (
+                  <span className="victory-throne-member__dev-empty">
+                    {t("Sem cartas dev", "No dev cards")}
+                  </span>
+                )}
+              </div>
+            );
+          })()}
         </div>
       </article>
     );

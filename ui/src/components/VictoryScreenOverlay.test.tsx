@@ -350,4 +350,103 @@ describe("VictoryScreenOverlay", () => {
       vi.useRealTimers();
     }
   });
+
+  it("displays uncapped victory points (e.g. 11 VP) with exact breakdown tooltip and reveals all players' development cards", () => {
+    const gameState = makeVictoryGameState({
+      player_state: {
+        // RED (Winner): 3 settlements (3) + 2 cities (4) + Largest Army (+2) + 2 VP cards (+2) = 11 PV
+        P0_ACTUAL_VICTORY_POINTS: 11,
+        P0_VICTORY_POINTS: 9,
+        P0_SETTLEMENTS_AVAILABLE: 2,
+        P0_CITIES_AVAILABLE: 2,
+        P0_ROADS_AVAILABLE: 8,
+        P0_LONGEST_ROAD_LENGTH: 4,
+        P0_HAS_ROAD: false,
+        P0_HAS_ARMY: true,
+        P0_VICTORY_POINT_IN_HAND: 2,
+        P0_MONOPOLY_IN_HAND: 1,
+        P0_PLAYED_KNIGHT: 3,
+        P0_PLAYED_ROAD_BUILDING: 1,
+
+        // BLUE (Opponent): 2 settlements (2) + 2 cities (4) + Longest Road (+2) + 1 VP card (+1) = 9 PV
+        P1_ACTUAL_VICTORY_POINTS: 9,
+        P1_VICTORY_POINTS: 8,
+        P1_SETTLEMENTS_AVAILABLE: 3,
+        P1_CITIES_AVAILABLE: 2,
+        P1_ROADS_AVAILABLE: 7,
+        P1_LONGEST_ROAD_LENGTH: 6,
+        P1_HAS_ROAD: true,
+        P1_HAS_ARMY: false,
+        P1_VICTORY_POINT_IN_HAND: 1,
+        P1_YEAR_OF_PLENTY_IN_HAND: 1,
+        P1_KNIGHT_IN_HAND: 2,
+        P1_PLAYED_MONOPOLY: 1,
+
+        // WHITE: no dev cards at all
+        P2_ACTUAL_VICTORY_POINTS: 5,
+        P2_VICTORY_POINTS: 5,
+        P2_SETTLEMENTS_AVAILABLE: 2,
+        P2_CITIES_AVAILABLE: 3,
+        P2_ROADS_AVAILABLE: 10,
+        P2_LONGEST_ROAD_LENGTH: 3,
+        P2_PLAYED_KNIGHT: 0,
+        P2_HAS_ROAD: false,
+        P2_HAS_ARMY: false,
+
+        // ORANGE: 1 Road Building in hand
+        P3_ACTUAL_VICTORY_POINTS: 4,
+        P3_VICTORY_POINTS: 4,
+        P3_SETTLEMENTS_AVAILABLE: 1,
+        P3_CITIES_AVAILABLE: 4,
+        P3_ROADS_AVAILABLE: 11,
+        P3_LONGEST_ROAD_LENGTH: 3,
+        P3_ROAD_BUILDING_IN_HAND: 1,
+        P3_PLAYED_KNIGHT: 0,
+        P3_HAS_ROAD: false,
+        P3_HAS_ARMY: false,
+      },
+    });
+
+    render(
+      <I18nProvider>
+        <MemoryRouter>
+          <VictoryScreenOverlay
+            gameState={gameState}
+            mySeatColor="BLUE"
+            onReturnLobby={vi.fn()}
+          />
+        </MemoryRouter>
+      </I18nProvider>
+    );
+
+    // Winner shows uncapped 11 PV (even when viewed from opponent BLUE's seat)
+    const winnerScore = screen.getByTestId("victory-vp-score-RED");
+    expect(winnerScore).toHaveTextContent("11");
+    expect(winnerScore.getAttribute("title")).toContain("11");
+    expect(winnerScore.getAttribute("title")).toMatch(/Maior Exército|Largest Army/i);
+    expect(winnerScore.getAttribute("title")).toMatch(/Cartas PV|VP Cards/i);
+
+    // Winner's revealed dev cards: +2 VP cards, Monopoly in hand, played Knight x3 & Road Building
+    expect(screen.getByTestId("victory-dev-vp-RED")).toHaveTextContent("+2");
+    expect(screen.getByTestId("victory-dev-hand-MONOPOLY-RED")).toBeInTheDocument();
+    expect(screen.getByTestId("victory-dev-played-KNIGHT-RED")).toHaveTextContent("×3");
+    expect(screen.getByTestId("victory-dev-played-ROAD_BUILDING-RED")).toBeInTheDocument();
+
+    // Opponent BLUE's revealed dev cards & 9 PV (including secret VP card)
+    expect(screen.getByTestId("victory-vp-score-BLUE")).toHaveTextContent("9");
+    expect(screen.getByTestId("victory-dev-vp-BLUE")).toHaveTextContent("+1");
+    expect(screen.getByTestId("victory-dev-hand-YEAR_OF_PLENTY-BLUE")).toBeInTheDocument();
+    expect(screen.getByTestId("victory-dev-hand-KNIGHT-BLUE")).toHaveTextContent("×2");
+    expect(screen.getByTestId("victory-dev-played-MONOPOLY-BLUE")).toBeInTheDocument();
+
+    // WHITE with zero dev cards shows clean empty label
+    expect(screen.getByTestId("victory-dev-cards-WHITE")).toHaveTextContent(
+      /Sem cartas dev|No dev cards/i
+    );
+
+    // ORANGE's unplayed Road Building card is revealed
+    expect(
+      screen.getByTestId("victory-dev-hand-ROAD_BUILDING-ORANGE")
+    ).toBeInTheDocument();
+  });
 });

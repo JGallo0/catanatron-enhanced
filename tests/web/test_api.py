@@ -577,3 +577,105 @@ def test_latest_state_no_store_and_since_index_fast_path(client):
     assert changed_data.get("unchanged") is not True
     assert changed_data["state_index"] == head_idx + 1
     assert isinstance(changed_data.get("tiles"), list)
+
+
+def test_post_match_uncapped_vp_and_dev_cards_in_api_and_points_ranking(client):
+    """A player who overshoots 10 VP (e.g. 9 VP including a secret VP card + Largest Army +2 = 11 VP)
+    must have 11 VP recorded in match history & points ranking, and opponents must receive
+    the winner's 11 ACTUAL_VICTORY_POINTS plus all revealed dev cards on the victory state."""
+    from catanatron.state_functions import play_dev_card, player_key
+    from catanatron.web.models import (
+        StoredGame,
+        StoredMatchParticipant,
+        get_leaderboard_bundle,
+        record_completed_match,
+        register_user,
+        upsert_game_state,
+    )
+
+    with client.application.app_context():
+        register_user("joao", "1234", "João")
+        register_user("angelin", "1234", "Angelin")
+
+    res = client.post("/api/games", json={"players": ["HUMAN", "HUMAN"]})
+    assert res.status_code == 200
+    game_id = json.loads(res.data)["game_id"]
+
+    with client.application.app_context():
+        game = get_game_state(game_id)
+        red_color, blue_color = game.state.colors[0], game.state.colors[1]
+        red_key = player_key(game.state, red_color)
+        blue_key = player_key(game.state, blue_color)
+
+        stored = db.session.get(StoredGame, game_id)
+        stored.seat_metadata_json = json.dumps(
+            {
+                red_color.value: {
+                    "color": red_color.value,
+                    "seat_kind": "USER",
+                    "username": "joao",
+                    "player_key": "HUMAN",
+                    "display_name": "João",
+                },
+                blue_color.value: {
+                    "color": blue_color.value,
+                    "seat_kind": "USER",
+                    "username": "angelin",
+                    "player_key": "HUMAN",
+                    "display_name": "Angelin",
+                },
+            }
+        )
+        db.session.commit()
+
+        # RED has 8 public VP + 1 secret VP card = 9 actual VP, plus 2 played knights + 1 knight & 1 monopoly in hand
+        ps = game.state.player_state
+        ps[f"{red_key}_VICTORY_POINTS"] = 8
+        ps[f"{red_key}_ACTUAL_VICTORY_POINTS"] = 9
+        ps[f"{red_key}_VICTORY_POINT_IN_HAND"] = 1
+        ps[f"{red_key}_MONOPOLY_IN_HAND"] = 1
+        ps[f"{red_key}_KNIGHT_IN_HAND"] = 1
+        ps[f"{red_key}_PLAYED_KNIGHT"] = 2
+
+        # BLUE has 6 public VP + 2 secret VP cards = 8 actual VP
+        ps[f"{blue_key}_VICTORY_POINTS"] = 6
+        ps[f"{blue_key}_ACTUAL_VICTORY_POINTS"] = 8
+        ps[f"{blue_key}_VICTORY_POINT_IN_HAND"] = 2
+        ps[f"{blue_key}_YEAR_OF_PLENTY_IN_HAND"] = 1
+
+        # RED plays 3rd Knight -> Largest Army (+2) -> 9 + 2 = 11 actual VP!
+        play_dev_card(game.state, red_color, "KNIGHT")
+        assert game.winning_color() == red_color
+        upsert_game_state(game)
+        match = record_completed_match(game)
+        assert match is not None
+
+        rows = (
+            db.session.query(StoredMatchParticipant)
+            .filter_by(game_id=game_id)
+            .all()
+        )
+        by_user = {r.username: r for r in rows}
+        assert by_user["joao"].victory_points == 11
+        assert by_user["joao"].has_largest_army is True
+        assert by_user["angelin"].victory_points == 8
+
+        bundle = get_leaderboard_bundle()
+        points_by_user = {r["username"]: r for r in bundle["points"]}
+        assert points_by_user["joao"]["total_vp"] == 11
+        assert points_by_user["angelin"]["total_vp"] == 8
+
+    # Query latest state from BLUE's perspective: must still reveal RED's 11 VP and dev cards
+    state_res = client.get(
+        f"/api/games/{game_id}/states/latest",
+        headers={"X-Catan-Seat-Color": blue_color.value},
+    )
+    assert state_res.status_code == 200
+    view = json.loads(state_res.data)
+    assert view["winning_color"] == red_color.value
+    assert view["player_state"][f"{red_key}_ACTUAL_VICTORY_POINTS"] == 11
+    assert view["player_state"][f"{red_key}_VICTORY_POINT_IN_HAND"] == 1
+    assert view["player_state"][f"{red_key}_MONOPOLY_IN_HAND"] == 1
+    assert view["player_state"][f"{blue_key}_ACTUAL_VICTORY_POINTS"] == 8
+    assert view["player_state"][f"{blue_key}_VICTORY_POINT_IN_HAND"] == 2
+    assert view["player_state"][f"{blue_key}_YEAR_OF_PLENTY_IN_HAND"] == 1

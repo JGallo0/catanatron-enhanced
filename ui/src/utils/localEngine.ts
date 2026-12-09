@@ -967,7 +967,9 @@ function recomputeScoresAndPlayableActions(game: StoredLocalGame) {
     ps[`${k}_CITIES_AVAILABLE`] = Math.max(0, 4 - cities);
     ps[`${k}_ROADS_AVAILABLE`] = Math.max(0, 15 - roads);
 
-    const vpCards = ps[`${k}_VICTORY_POINT_IN_HAND`] ?? 0;
+    const vpCards =
+      (ps[`${k}_VICTORY_POINT_IN_HAND`] ?? 0) +
+      (ps[`${k}_PLAYED_VICTORY_POINT`] ?? 0);
     const publicVps =
       settlements +
       cities * 2 +
