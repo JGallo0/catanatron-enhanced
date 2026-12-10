@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { GameEdge } from "./api.types";
 import {
   localCreateGame,
@@ -14,6 +14,61 @@ import {
 afterEach(() => {
   localStorage.clear();
 });
+
+test.each(["BASE", "TOURNAMENT"] as const)(
+  "places the standard number tokens on %s maps",
+  (mapTemplate) => {
+    // The shuffle draws its indices from the browser's crypto API.
+    const random = vi.spyOn(crypto, "getRandomValues");
+    try {
+      const layouts = [0, 1, 2, 3, 4, 5].map((value) => {
+        random.mockImplementation((array) => {
+          (array as Uint32Array)[0] = value;
+          return array;
+        });
+        const gameId = localCreateGame({
+          players: ["HUMAN", "CATANATRON"],
+          mapTemplate,
+          vpsToWin: 10,
+          discardLimit: 7,
+          friendlyRobber: false,
+        });
+        const { tiles } = localGetState(gameId);
+        const land = tiles.flatMap(({ tile }) =>
+          tile.type === "RESOURCE_TILE" || tile.type === "DESERT"
+            ? [tile.type === "RESOURCE_TILE" ? tile.number : null]
+            : []
+        );
+        const numbers = land.filter((number) => number !== null);
+        expect([...numbers].sort((a, b) => a - b)).toEqual([
+          2, 3, 3, 4, 4, 5, 5, 6, 6, 8, 8, 9, 9, 10, 10, 11, 11, 12,
+        ]);
+        return land;
+      });
+      if (mapTemplate === "TOURNAMENT") {
+        for (const layout of layouts) expect(layout).toEqual(layouts[0]);
+      } else {
+        const corners = layouts.map((layout) => {
+          // Tile IDs follow clockwise rings from east. Read them counterclockwise.
+          const matchingCorners = [0, 1, 2, 3, 4, 5].filter((corner) => {
+            const spiral = [
+              ...Array.from({ length: 12 }, (_, step) => 7 + (2 * corner - step + 12) % 12),
+              ...Array.from({ length: 6 }, (_, step) => 1 + (corner - step + 6) % 6),
+              0,
+            ];
+            const numbers = spiral.map((id) => layout[id]).filter((number) => number !== null);
+            return numbers.join(",") === "5,2,6,3,8,10,9,12,11,4,8,10,9,4,5,6,3,11";
+          });
+          expect(matchingCorners).toHaveLength(1);
+          return matchingCorners[0];
+        });
+        expect(new Set(corners).size).toBe(6);
+      }
+    } finally {
+      random.mockRestore();
+    }
+  }
+);
 
 function buildConnectedChain(
   edges: GameEdge[],

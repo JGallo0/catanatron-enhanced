@@ -581,8 +581,8 @@ export default function MatchSetupModal({
               {t("Modelo do Mapa", "Map Template")}
               <Tooltip
                 title={t(
-                  "Padrão sorteia terrenos e portos a cada partida; Mini usa apenas 7 terrenos para jogos rápidos; Torneio mantém o tabuleiro oficial fixo.",
-                  "Standard shuffles terrains and harbors every match; Mini uses only 7 terrains for quick games; Tournament keeps the official fixed board."
+                  "Padrão embaralha terrenos e portos e distribui as fichas em espiral a partir de um canto sorteado. Mini embaralha terrenos e fichas em 7 hexágonos. Torneio usa um mapa fixo.",
+                  "Standard shuffles terrain and harbors and places tokens in a spiral from a random corner. Mini shuffles terrain and tokens across 7 hexes. Tournament uses a fixed map."
                 )}
                 arrow
                 enterTouchDelay={0}

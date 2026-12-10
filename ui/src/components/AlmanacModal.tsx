@@ -504,8 +504,8 @@ export default function AlmanacModal({ open, onClose }: AlmanacModalProps) {
                 </strong>
                 <p>
                   {t(
-                    "19 terrenos e 9 portos embaralhados para rejogabilidade clássica.",
-                    "19 shuffled terrains and 9 harbors for classic replayability."
+                    "19 terrenos e 9 portos embaralhados. As fichas numéricas seguem a ordem de A a R em espiral anti-horária, a partir de um canto sorteado, pulando o deserto.",
+                    "19 shuffled terrain hexes and 9 harbors. Number tokens follow A–R order in a counterclockwise spiral from a randomly chosen corner, skipping the desert."
                   )}
                 </p>
               </div>
@@ -513,8 +513,8 @@ export default function AlmanacModal({ open, onClose }: AlmanacModalProps) {
                 <strong>Mini</strong>
                 <p>
                   {t(
-                    "Ilha compacta com 7 terrenos e sem deserto — ideal para partidas rápidas.",
-                    "Compact 7-hex island with no desert — ideal for quick matches."
+                    "Ilha compacta com 7 terrenos, incluindo o deserto, e fichas numéricas embaralhadas.",
+                    "Compact 7-hex island with a desert and shuffled number tokens."
                   )}
                 </p>
               </div>

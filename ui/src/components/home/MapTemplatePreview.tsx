@@ -38,7 +38,7 @@ function axialToPixel(q: number, r: number, size: number): [number, number] {
 }
 
 const MINI_HEXES: HexSpec[] = [
-  { q: 0, r: 0, fill: "#2e7d32" },
+  { q: 0, r: 0, fill: "#d7b366", desert: true },
   { q: 1, r: 0, fill: "#e6b800" },
   { q: 0, r: 1, fill: "#b7410e" },
   { q: -1, r: 1, fill: "#7cb342" },
@@ -146,7 +146,7 @@ function getTemplateMeta(lang: AppLanguage): Record<MapTemplate, TemplateMetaEnt
     return {
       BASE: {
         title: "Classic Shuffled Island",
-        subtitle: "Terrains and number tokens shuffled every match.",
+        subtitle: "Shuffled terrain and a number spiral from a random corner.",
         chips: ["19 hexes", "9 harbors", "Random desert"],
         hexSize: 8.6,
         hexes: BASE_HEXES,
@@ -155,7 +155,7 @@ function getTemplateMeta(lang: AppLanguage): Record<MapTemplate, TemplateMetaEnt
       MINI: {
         title: "Compact Archipelago",
         subtitle: "Direct skirmish for quick sessions with fewer turns.",
-        chips: ["7 hexes", "No desert", "Fast pace"],
+        chips: ["7 hexes", "Random desert", "Fast pace"],
         hexSize: 12.2,
         hexes: MINI_HEXES,
         showPorts: false,
@@ -173,7 +173,7 @@ function getTemplateMeta(lang: AppLanguage): Record<MapTemplate, TemplateMetaEnt
   return {
     BASE: {
       title: "Ilha Clássica Sorteada",
-      subtitle: "Terrenos e números embaralhados a cada partida.",
+      subtitle: "Terrenos embaralhados e números em espiral a partir de um canto sorteado.",
       chips: ["19 hexágonos", "9 portos", "Deserto aleatório"],
       hexSize: 8.6,
       hexes: BASE_HEXES,
@@ -182,7 +182,7 @@ function getTemplateMeta(lang: AppLanguage): Record<MapTemplate, TemplateMetaEnt
     MINI: {
       title: "Arquipélago Compacto",
       subtitle: "Disputa direta para sessões rápidas com menos turnos.",
-      chips: ["7 hexágonos", "Sem deserto", "Ritmo ágil"],
+      chips: ["7 hexágonos", "Deserto aleatório", "Ritmo ágil"],
       hexSize: 12.2,
       hexes: MINI_HEXES,
       showPorts: false,

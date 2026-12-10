@@ -180,6 +180,11 @@ const BASE_TOPOLOGY: Array<[TileCoordinate, TopologyEntry]> = [
   [[3, -2, -1], { kind: "WATER" }],
 ];
 
+// Number sides of the classic tokens in A–R order, also used by the server.
+const BASE_NUMBERS_IN_SPIRAL_ORDER = [
+  5, 2, 6, 3, 8, 10, 9, 12, 11, 4, 8, 10, 9, 4, 5, 6, 3, 11,
+];
+
 const MINI_TOPOLOGY: Array<[TileCoordinate, TopologyEntry]> = [
   [[0, 0, 0], { kind: "LAND" }],
   [[1, -1, 0], { kind: "LAND" }],
@@ -296,6 +301,24 @@ const TOURNAMENT_PORT_LAYOUT: Record<string, ResourceCard | null> = {
   "3,-1,-2": null,
 };
 
+function baseSpiral(landCoordinates: TileCoordinate[]): TileCoordinate[] {
+  const corner = randomIndex(6);
+
+  // The topology lists each ring clockwise from east. Walk each ring in
+  // reverse, starting at the same corner on both rings.
+  const ring = (radius: number) => {
+    const clockwise = landCoordinates.filter(
+      (coordinate) => Math.max(...coordinate.map(Math.abs)) === radius
+    );
+    const length = clockwise.length;
+    return clockwise.map(
+      (_, step) => clockwise[(corner * radius - step + length) % length]
+    );
+  };
+
+  return [...ring(2), ...ring(1), [0, 0, 0]];
+}
+
 function buildLocalMap(template: MapTemplate): BuiltMap {
   const isMini = template === "MINI";
   const isTournament = template === "TOURNAMENT";
@@ -335,9 +358,29 @@ function buildLocalMap(template: MapTemplate): BuiltMap {
           null,
         ]);
 
-  const numbers = isMini
+  const landCoordinates = topology.flatMap(([coordinate, entry]) =>
+    entry.kind === "LAND" ? [coordinate] : []
+  );
+  const resourcesByCoord = new Map(
+    landCoordinates.map((coordinate) => [
+      coordKey(coordinate),
+      tileResources.pop() ?? null,
+    ])
+  );
+  const numberOrder = isMini
     ? shuffle([3, 4, 5, 6, 8, 9, 10])
-    : [5, 2, 6, 3, 8, 10, 9, 12, 11, 4, 8, 10, 9, 4, 5, 6, 3, 11];
+    : BASE_NUMBERS_IN_SPIRAL_ORDER;
+  const numberCoordinates = isTournament
+    ? []
+    : isMini
+      ? landCoordinates
+      : baseSpiral(landCoordinates);
+  const numbersByCoord = Object.fromEntries(
+    numberCoordinates
+      .map(coordKey)
+      .filter((key) => resourcesByCoord.get(key) !== null)
+      .map((key, index) => [key, numberOrder[index]])
+  );
 
   const portResources =
     isMini || isTournament
@@ -358,7 +401,6 @@ function buildLocalMap(template: MapTemplate): BuiltMap {
   let nodeAutoinc = 0;
   let tileAutoinc = 0;
   let portAutoinc = 0;
-  let numIdx = 0;
   let robberCoordinate: TileCoordinate = [0, 0, 0];
 
   for (const [coordinate, entry] of topology) {
@@ -429,17 +471,16 @@ function buildLocalMap(template: MapTemplate): BuiltMap {
           };
         }
       } else {
-        const res = tileResources.pop() ?? null;
+        const res = resourcesByCoord.get(cKey) ?? null;
         if (res === null) {
           robberCoordinate = coordinate;
           tileObj = { id: tileAutoinc++, type: "DESERT" };
         } else {
-          const num = numbers[numIdx++ % numbers.length];
           tileObj = {
             id: tileAutoinc++,
             type: "RESOURCE_TILE",
             resource: res,
-            number: num,
+            number: numbersByCoord[cKey],
           };
         }
       }

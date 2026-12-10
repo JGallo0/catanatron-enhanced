@@ -1,5 +1,7 @@
 import random
 
+import pytest
+
 from catanatron import WOOD, BRICK
 from catanatron.models.coordinate_system import Direction, UNIT_VECTORS, add
 from catanatron.models.map import (
@@ -71,12 +73,13 @@ def test_base_map_can_be_created():
     assert len(catan_map.node_production) == 54
 
 
-def test_official_spiral():
-    random.seed(0)
+@pytest.mark.parametrize("number_placement", ["official_spiral", "random_corner_spiral"])
+def test_official_spiral(number_placement):
+    rng = random.Random(0)
 
     for _ in range(100):
         all_tiles = initialize_tiles(
-            BASE_MAP_TEMPLATE, number_placement="official_spiral"
+            BASE_MAP_TEMPLATE, number_placement=number_placement, rng=rng
         )
         land_tiles = [tile for tile in all_tiles.values() if isinstance(tile, LandTile)]
         desert_tiles = [tile for tile in land_tiles if tile.resource is None]

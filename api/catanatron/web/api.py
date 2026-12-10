@@ -87,7 +87,7 @@ from catanatron.serialization import action_from_json, web_view
 from catanatron.state import VALID_DICE_MODES
 from catanatron.models.player import Color
 from catanatron.game import Game
-from catanatron.models.map import build_map
+from catanatron.models.map import MapType, build_map
 from catanatron.players.minimax import AlphaBetaPlayer
 from catanatron.registry import REGISTRY, describe, SpecError
 from catanatron.web.players import register_web_players
@@ -245,6 +245,11 @@ def _enrich_view_with_seats(game: Game, view: dict) -> dict:
     return view
 
 
+def _build_match_map(map_template: MapType):
+    placement = "random" if map_template == "MINI" else "random_corner_spiral"
+    return build_map(map_template, number_placement=placement)
+
+
 def _parse_seed(raw_seed) -> int:
     if raw_seed is None:
         return secrets.randbits(63)
@@ -316,7 +321,7 @@ def post_game_endpoint():
         players = REGISTRY.build_all(player_keys)
     except SpecError as error:
         abort(400, description=str(error))
-    catan_map = build_map(map_template)
+    catan_map = _build_match_map(map_template)
     seed = _parse_seed(request.json.get("seed"))
 
     game = Game(
@@ -1201,7 +1206,7 @@ def start_room_endpoint(room_code: str):
     except SpecError as error:
         abort(400, description=str(error))
 
-    catan_map = build_map(config.get("map_template", "BASE"))
+    catan_map = _build_match_map(config.get("map_template", "BASE"))
     seed = _parse_seed(body.get("seed"))
     dice_mode = config.get("dice_mode", "random")
     if dice_mode not in VALID_DICE_MODES:

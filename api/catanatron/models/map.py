@@ -46,7 +46,7 @@ BASE_NUMBERS_IN_SPIRAL_ORDER = [
 
 
 MapType = Literal["TOURNAMENT", "MINI", "BASE"]
-NumberPlacement = Literal["official_spiral", "random"]
+NumberPlacement = Literal["official_spiral", "random_corner_spiral", "random"]
 
 
 @dataclass(frozen=True)
@@ -378,14 +378,18 @@ def initialize_tiles(
             raise ValueError("Invalid tile")
 
     # If asked for numbers in official spiral, override the numbers.
-    if number_placement == "official_spiral":
+    if number_placement in ("official_spiral", "random_corner_spiral"):
         if shuffled_numbers_param is not None:
             raise ValueError(
-                "official_spiral number placement does not support custom shuffled numbers"
+                "spiral number placement does not support custom shuffled numbers"
             )
 
         # iterate in order of official spiral and assign numbers, skipping desert tile
-        start = (2, -2, 0) if map_template == BASE_MAP_TEMPLATE else (1, -1, 0)
+        radius = 2 if map_template == BASE_MAP_TEMPLATE else 1
+        start = (radius, -radius, 0)
+        if number_placement == "random_corner_spiral":
+            x, y, z = UNIT_VECTORS[rng.choice(list(Direction))]
+            start = (radius * x, radius * y, radius * z)
         i = 0
         for coordinate in spiral_land_coordinates(all_tiles, start):
             tile = all_tiles[coordinate]

@@ -1,8 +1,12 @@
 import os
+import random
 
 import pytest
 import json
 from catanatron import Color, Game, RandomPlayer
+from catanatron.models.coordinate_system import Direction, UNIT_VECTORS
+from catanatron.models import map as map_module
+from catanatron.models.spiral import spiral_land_coordinates
 from catanatron.serialization import SCHEMA_VERSION
 from catanatron.web import create_app
 from catanatron.web.models import (
@@ -82,6 +86,68 @@ def test_post_game_endpoint(client):
     # Further check: Ensure the game was actually created in the db
     with client.application.app_context():
         assert db.session.get(StoredGame, data["game_id"]) is not None
+
+
+@pytest.mark.parametrize("from_room", [False, True], ids=["direct", "room"])
+@pytest.mark.parametrize("map_template", ["BASE", "MINI", "TOURNAMENT"])
+def test_new_game_number_layout(client, monkeypatch, from_room, map_template):
+    layouts = []
+    base_corners = [
+        tuple(2 * axis for axis in UNIT_VECTORS[direction]) for direction in Direction
+    ]
+    for seed in (0, 1):
+        monkeypatch.setattr(map_module, "random", random.Random(seed))
+        if from_room:
+            room_response = client.post(
+                "/api/rooms",
+                json={
+                    "host_name": "Ana",
+                    "players": ["HUMAN", "R"],
+                    "map_template": map_template,
+                },
+            )
+            assert room_response.status_code == 200
+            room = room_response.get_json()
+            response = client.post(
+                f"/api/rooms/{room['room_code']}/start",
+                json={"token": room["seat_token"]},
+            )
+        else:
+            response = client.post(
+                "/api/games", json={"players": ["R", "R"], "map_template": map_template}
+            )
+        assert response.status_code == 200
+        with client.application.app_context():
+            game = get_game_state(response.get_json()["game_id"])
+            board_map = game.state.board.map
+            if map_template == "BASE":
+                matching_corners = [
+                    corner
+                    for corner in base_corners
+                    if [
+                        board_map.land_tiles[coord].number
+                        for coord in spiral_land_coordinates(board_map.tiles, corner)
+                        if board_map.land_tiles[coord].resource is not None
+                    ] == map_module.BASE_NUMBERS_IN_SPIRAL_ORDER
+                ]
+                assert len(matching_corners) == 1
+                layouts.append(matching_corners[0])
+            elif map_template == "MINI":
+                layouts.append([
+                    board_map.land_tiles[coord].number
+                    for coord in spiral_land_coordinates(board_map.tiles, (1, -1, 0))
+                    if board_map.land_tiles[coord].resource is not None
+                ])
+            else:
+                layouts.append([
+                    (coord, tile.resource, tile.number)
+                    for coord, tile in sorted(board_map.land_tiles.items())
+                ])
+
+    if map_template == "TOURNAMENT":
+        assert layouts[0] == layouts[1]
+    else:
+        assert layouts[0] != layouts[1]
 
 
 def test_post_game_endpoint_accepts_custom_config(client):
