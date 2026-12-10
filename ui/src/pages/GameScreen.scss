@@ -1332,7 +1332,8 @@ main.catan-game-screen {
 /* Robber Outcome Card — crisp 2-line tactical alert inside unified alert stage */
 .game-robber-notice {
   position: relative;
-  overflow: hidden;
+  overflow: visible;
+  white-space: normal;
   display: inline-flex;
   align-items: center;
   gap: 12px;
@@ -1380,6 +1381,8 @@ main.catan-game-screen {
     font-size: 0.85rem;
     font-weight: 700;
     opacity: 0.94;
+    overflow: visible;
+    overflow-wrap: anywhere;
     white-space: normal;
     line-height: 1.25;
   }
