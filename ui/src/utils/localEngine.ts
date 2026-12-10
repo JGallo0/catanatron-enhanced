@@ -3879,7 +3879,8 @@ export function localLoginOrRegister(options: {
   };
 }
 
-type StoredLocalRoom = RoomState & {
+type StoredLocalRoom = Omit<RoomState, "seats"> & {
+  seats: Array<RoomState["seats"][number] & { board_ready_at?: number }>;
   host_token: string;
   host_username?: string | null;
   seat_tokens: Record<string, string | null>;
@@ -4866,6 +4867,7 @@ export function localPauseGame(
   stored.seats = stored.seats.map((s) => ({
     ...s,
     resume_present: true,
+    board_ready_at: undefined,
     victory_points: vpsByColor[s.color] ?? 0,
   }));
   saveRoomsMap(rooms);
@@ -4915,6 +4917,32 @@ export function localLeaveResumeRoom(
   } catch {
     return { ok: true };
   }
+}
+
+export function localBoardReadiness(roomCode: string, token: string | null, ready?: boolean) {
+  const code = roomCode.trim().toUpperCase();
+  const room = localGetRoom(code, token, { existingOnly: true });
+  const rooms = loadRoomsMap();
+  const stored = rooms[code];
+  if (ready !== undefined && !room.my_color) {
+    throw makeRoomHttpError(403, "Apenas jogadores da mesa podem confirmar a retomada.");
+  }
+  if (room.status !== "PAUSED") return { room, ready_colors: [] };
+  const now = Date.now();
+  if (ready !== undefined) {
+    stored.seats = stored.seats.map((seat) => seat.color === room.my_color
+      ? { ...seat, board_ready_at: ready ? now : undefined }
+      : seat);
+    saveRoomsMap(rooms);
+  }
+  const humans = stored.seats.filter((seat) => !seat.is_bot);
+  const readyColors = humans
+    .filter((seat) => now - (seat.board_ready_at ?? 0) <= 15_000)
+    .map((seat) => seat.color);
+  if (ready && readyColors.length === humans.length) {
+    return { room: localResumeRoomGame(code, token).room, ready_colors: readyColors };
+  }
+  return { room, ready_colors: readyColors };
 }
 
 export function localListActiveRooms(token?: string | null): RoomState[] {

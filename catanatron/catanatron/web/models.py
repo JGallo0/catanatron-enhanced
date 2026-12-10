@@ -893,6 +893,7 @@ def pause_game(
     seats = json.loads(room.seats_json or "[]")
     for seat in seats:
         seat.pop("resume_last_seen_at", None)
+        seat.pop("board_ready_at", None)
 
     room.status = "PAUSED"
     room.config_json = json.dumps(cfg)
@@ -1020,6 +1021,46 @@ def resume_room_game(
     room.seats_json = json.dumps(seats)
     db.session.commit()
     return room, room.game_id
+
+
+def update_board_readiness(
+    room: StoredRoom, caller_tokens: list[str], auth_user: StoredUser | None,
+    ready: bool | None,
+) -> list[str]:
+    seats = json.loads(room.seats_json or "[]")
+    human_seats = [seat for seat in seats if seat.get("player_key") == "HUMAN"]
+    caller = _match_seat_for_caller(human_seats, caller_tokens, auth_user)
+    if ready is not None and caller is None:
+        abort(403, description="Apenas jogadores da mesa podem confirmar a retomada.")
+    if room.status != "PAUSED":
+        return []
+
+    ts = int(time.time())
+    if caller is not None and ready is not None:
+        if ready:
+            caller["board_ready_at"] = ts
+        else:
+            caller.pop("board_ready_at", None)
+        room.seats_json = json.dumps(seats)
+    ready_colors = [
+        seat["color"] for seat in human_seats
+        if ts - int(seat.get("board_ready_at") or 0) <= RESUME_PRESENCE_TTL_SECONDS
+    ]
+    if ready and len(ready_colors) == len(human_seats):
+        stored = db.session.get(StoredGame, room.game_id)
+        if stored is None:
+            abort(404, description="Partida salva não encontrada.")
+        if _stored_game_is_finished(stored):
+            abort(400, description="Esta partida já foi concluída.")
+        _restore_all_human_seats(stored, ts)
+        for seat in seats:
+            seat.pop("board_ready_at", None)
+            seat.pop("resume_last_seen_at", None)
+        room.seats_json = json.dumps(seats)
+        room.status = "IN_PROGRESS"
+    if ready is not None:
+        db.session.commit()
+    return ready_colors
 
 
 def get_disconnected_human_seats(

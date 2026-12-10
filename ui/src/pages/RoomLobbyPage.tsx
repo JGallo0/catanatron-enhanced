@@ -137,7 +137,7 @@ export default function RoomLobbyPage() {
       const data = await getRoom(roomCode, getStoredToken(roomCode));
       if (startEpoch !== roomEpochRef.current) return;
       setRoom(data);
-      setError(null);
+      setError("");
       if (data.status === "IN_PROGRESS" && data.game_id) {
         saveGameSeat(data.game_id, data.my_color);
         saveGameRoomCode(data.game_id, data.room_code);

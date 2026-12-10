@@ -450,6 +450,9 @@ function PlayerCard({
               size={58}
               className="cu-player-card__custom-avatar"
             />
+            {seat.isActive && (
+              <span className="cu-player-card__active-label">{t("NA VEZ", "ACTIVE")}</span>
+            )}
             {isTradeProposer && (
               <span
                 className="cu-player-card__trade-sack"

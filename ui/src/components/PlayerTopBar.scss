@@ -204,12 +204,30 @@
   }
 
   &--active {
+    border-color: color-mix(in srgb, var(--cu-color), white 35%);
+    background: linear-gradient(125deg, color-mix(in srgb, var(--cu-color) 24%, #111827), #162235);
     box-shadow:
-      0 0 0 1px rgba(0, 0, 0, 0.9),
+      0 0 0 2px var(--cu-color),
       0 0 18px var(--cu-glow),
       0 8px 20px rgba(0, 0, 0, 0.65);
     transform: translateY(1px);
     z-index: 3;
+  }
+
+  &__active-label {
+    position: absolute;
+    z-index: 2;
+    bottom: 1px;
+    left: 50%;
+    transform: translateX(-50%);
+    border-radius: 4px;
+    padding: 2px 4px;
+    background: #fff0ba;
+    color: #211809;
+    font-size: 0.59rem;
+    font-weight: 900;
+    line-height: 1;
+    white-space: nowrap;
   }
 
   &--winner {

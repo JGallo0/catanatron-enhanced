@@ -48,6 +48,7 @@ import {
   localLoginOrRegister,
   localLoginUser,
   localPauseGame,
+  localBoardReadiness,
   localPostAction,
   localPostGameMessage,
   localReclaimGame,
@@ -1465,6 +1466,20 @@ export async function postAction(
     return response.data;
   }
   throw new Error("O servidor não confirmou o estado da partida após a jogada.");
+}
+
+export async function getBoardReadiness(gameId: string, roomCode: string, ready?: boolean) {
+  const code = roomCode.trim().toUpperCase();
+  if (gameId.startsWith("local-")) {
+    return localBoardReadiness(code, getGameSeatToken(gameId, code), ready);
+  }
+  const response = await axios.request<{ room: RoomState; ready_colors: Color[] }>({
+    url: `${API_URL}/api/rooms/${encodeURIComponent(code)}/board-ready`,
+    method: ready === undefined ? "GET" : ready ? "POST" : "DELETE",
+    headers: presenceHeaders(gameId, code),
+    timeout: 5000,
+  });
+  return response.data;
 }
 
 export async function sendGameHeartbeat(

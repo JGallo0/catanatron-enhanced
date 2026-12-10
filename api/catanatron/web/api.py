@@ -79,6 +79,7 @@ from catanatron.web.models import (
     touch_resume_presence,
     touch_seat_heartbeat,
     update_user_profile,
+    update_board_readiness,
     upsert_game_state,
     validate_league_room_roster,
 )
@@ -673,6 +674,9 @@ def get_room_endpoint(room_code: str):
     auth_user = resolve_user_from_token(_extract_auth_token())
     caller_tokens = _extract_caller_room_tokens(room_code)
     if room.status == "PAUSED":
+        room = db.session.get(StoredRoom, room.room_code, populate_existing=True, with_for_update=True)
+        if room is None:
+            abort(404, description="Sala não encontrada")
         touch_resume_presence(
             room, caller_tokens=caller_tokens, auth_user=auth_user
         )
@@ -1259,7 +1263,7 @@ def start_room_endpoint(room_code: str):
 
 @bp.route("/rooms/<string:room_code>/resume", methods=("POST",))
 def resume_room_endpoint(room_code: str):
-    room = db.session.get(StoredRoom, room_code.upper())
+    room = db.session.get(StoredRoom, room_code.upper(), with_for_update=True)
     if room is None:
         abort(404, description="Sala não encontrada")
 
@@ -1291,9 +1295,28 @@ def resume_room_endpoint(room_code: str):
     )
 
 
+@bp.route("/rooms/<string:room_code>/board-ready", methods=("GET", "POST", "DELETE"))
+def board_ready_endpoint(room_code: str):
+    room = db.session.get(
+        StoredRoom, room_code.upper(), with_for_update=request.method != "GET"
+    )
+    if room is None:
+        abort(404, description="Sala não encontrada.")
+    tokens = _extract_caller_room_tokens(room_code)
+    auth_user = resolve_user_from_token(_extract_auth_token())
+    ready = None if request.method == "GET" else request.method == "POST"
+    ready_colors = update_board_readiness(room, tokens, auth_user, ready)
+    response = jsonify({
+        "room": serialize_room(room, auth_user=auth_user, caller_tokens=tokens),
+        "ready_colors": ready_colors,
+    })
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @bp.route("/rooms/<string:room_code>/leave-resume", methods=("POST",))
 def leave_resume_room_endpoint(room_code: str):
-    room = db.session.get(StoredRoom, room_code.upper())
+    room = db.session.get(StoredRoom, room_code.upper(), with_for_update=True)
     if room is None:
         return jsonify({"ok": True})
     auth_user = resolve_user_from_token(_extract_auth_token())

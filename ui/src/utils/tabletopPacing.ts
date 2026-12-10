@@ -423,6 +423,7 @@ export type SpotlightToastData = {
   category: SpotlightCategory;
   durationMs: number;
   highPriority?: boolean;
+  cardReveal?: { card: "MONOPOLY"; resource: ResourceCard } | { card: "ROAD_BUILDING" };
 };
 
 function shortTileLabel(tile: Tile): string {
@@ -493,12 +494,13 @@ export function buildActionSpotlightMeta(
         icon: "💎",
         category: "dev-play",
         badge: en ? "MONOPOLY" : "MONOPÓLIO",
+        cardReveal: VALID_RESOURCES.has(res) ? { card: "MONOPOLY", resource: res } : undefined,
         text: en
           ? `${player} monopolized ${resName}!`
           : `${player} monopolizou ${resName}!`,
         detail: en
-          ? `Collected all ${resName} on the table`
-          : `Coletou todo ${resName} da mesa`,
+          ? "Takes the chosen resource from other players"
+          : "Recolhe o recurso escolhido dos demais jogadores",
         durationMs: 6200,
         highPriority: true,
       };
@@ -526,6 +528,7 @@ export function buildActionSpotlightMeta(
         icon: "🛤️",
         category: "dev-play",
         badge: en ? "ROAD BUILDING" : "CONSTRUÇÃO DE ESTRADAS",
+        cardReveal: { card: "ROAD_BUILDING" },
         text: en
           ? `${player} played Road Building`
           : `${player} usou Construção de Estradas`,
