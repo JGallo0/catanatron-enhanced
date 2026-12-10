@@ -1,6 +1,7 @@
 import React, { useContext, useState } from "react";
 import { Button, Dialog, DialogContent, DialogTitle } from "@mui/material";
 import cn from "classnames";
+import { Check, X } from "lucide-react";
 
 import "./PlayerTopBar.scss";
 import type { Color, GameState, ResourceCard } from "../utils/api.types";
@@ -21,6 +22,7 @@ import {
   countPlayerResources,
   getPlayerRoadLength,
   playerKey,
+  type TradeResponse,
 } from "../utils/stateUtils";
 import { AchievementMedalSvg, ResourceIcon } from "./icons/GameIcons";
 import PlayerAvatar from "./PlayerAvatar";
@@ -371,6 +373,7 @@ function PlayerCard({
   discardDrops,
   yieldItems,
   vpItems,
+  tradeResponse,
   activeTaunt,
   onInspect,
 }: {
@@ -383,12 +386,14 @@ function PlayerCard({
   discardDrops: FloatingDiscardFX[];
   yieldItems: FloatingYieldFX[];
   vpItems: FloatingVpFX[];
+  tradeResponse?: TradeResponse;
   activeTaunt?: ActivePortraitTaunt;
   onInspect: (color: Color) => void;
 }) {
   const { language, t } = useLanguage();
   const meta = getPlayerColorMeta(language)[seat.color];
   const resourceMeta = getResourceMeta(language);
+  const acceptedTrade = tradeResponse === "accepted";
 
   return (
     <div className="cu-player-seat-slot">
@@ -451,7 +456,7 @@ function PlayerCard({
               className="cu-player-card__custom-avatar"
             />
             {seat.isActive && (
-              <span className="cu-player-card__active-label">{t("NA VEZ", "ACTIVE")}</span>
+              <span className="cu-player-card__active-label">{t("JOGANDO", "ACTIVE")}</span>
             )}
             {isTradeProposer && (
               <span
@@ -629,8 +634,19 @@ function PlayerCard({
         </div>
       )}
 
-      {(discardDrops.length > 0 || yieldItems.length > 0 || vpItems.length > 0) && (
+      {(tradeResponse || discardDrops.length > 0 || yieldItems.length > 0 || vpItems.length > 0) && (
         <div className="cu-player-seat-slot__fx" aria-live="polite">
+          {tradeResponse && (
+            <div
+              className={`cu-trade-response cu-trade-response--${tradeResponse}`}
+              aria-label={acceptedTrade
+                ? t(`${seat.name} aceitou a troca`, `${seat.name} accepted the trade`)
+                : t(`${seat.name} recusou a troca`, `${seat.name} declined the trade`)}
+            >
+              {acceptedTrade ? <Check aria-hidden="true" /> : <X aria-hidden="true" />}
+              {acceptedTrade ? t("Aceitou", "Accepted") : t("Recusou", "Declined")}
+            </div>
+          )}
           {vpItems.map((vp) => (
             <div key={vp.id} className="cu-float-vp-badge">
               🏆 +{vp.delta} {t("PV", "VP")}
@@ -718,6 +734,7 @@ export default function PlayerTopBar({
   discardDrops = [],
   yieldFX = [],
   vpFX = [],
+  tradeResponses,
   activeTaunts = {},
 }: {
   gameState: GameState;
@@ -725,6 +742,7 @@ export default function PlayerTopBar({
   discardDrops?: FloatingDiscardFX[];
   yieldFX?: FloatingYieldFX[];
   vpFX?: FloatingVpFX[];
+  tradeResponses?: ReadonlyMap<Color, TradeResponse>;
   activeTaunts?: Partial<Record<Color, ActivePortraitTaunt>>;
 }) {
   const { state } = useContext(store);
@@ -759,6 +777,7 @@ export default function PlayerTopBar({
             discardDrops={discardDrops.filter((d) => d.color === seat.color)}
             yieldItems={yieldFX.filter((y) => y.color === seat.color)}
             vpItems={vpFX.filter((v) => v.color === seat.color)}
+            tradeResponse={tradeResponses?.get(seat.color)}
             activeTaunt={activeTaunts[seat.color]}
             onInspect={setInspectedColor}
           />

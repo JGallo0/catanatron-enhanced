@@ -33,6 +33,51 @@
   }
 }
 
+.cu-trade-response {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px clamp(4px, 1vw, 10px);
+  border: 1px solid;
+  border-radius: 999px;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.45);
+  font-size: clamp(0.65rem, 1.6vw, 0.8rem);
+  font-weight: 800;
+  line-height: 1.35;
+  white-space: nowrap;
+  animation: cu-trade-response-in 180ms ease-out both;
+
+  svg {
+    flex: none;
+    width: 1em;
+    height: 1em;
+    stroke-width: 2.8;
+  }
+
+  &--accepted {
+    color: #d1fae5;
+    background: #12382d;
+    border-color: #4ade80;
+  }
+
+  &--declined {
+    color: #ffe4e6;
+    background: #461e28;
+    border-color: #fb7185;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+@keyframes cu-trade-response-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+
 .cu-yield-drop-row,
 .cu-discard-drop-row {
   display: flex;

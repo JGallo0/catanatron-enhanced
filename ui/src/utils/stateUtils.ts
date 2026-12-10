@@ -1,4 +1,43 @@
-import type { Color, GameState } from "./api.types";
+import type { Color, GameActionRecord, GameState } from "./api.types";
+
+export type TradeResponse = "accepted" | "declined";
+
+export function getTradeResponse(action: GameActionRecord[0]): TradeResponse | undefined {
+  if (action[1] === "ACCEPT_TRADE") return "accepted";
+  if (action[1] === "REJECT_TRADE") return "declined";
+  return undefined;
+}
+
+export function findLatestTradeOffer(
+  records: GameActionRecord[],
+  proposer?: Color
+): number {
+  for (let index = records.length - 1; index >= 0; index--) {
+    const [[color, type]] = records[index];
+    if (type === "OFFER_TRADE" && (proposer === undefined || color === proposer)) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+export function getTradeOfferOutcome(records: GameActionRecord[], offerIndex: number) {
+  const responses = new Map<Color, TradeResponse>();
+  let confirmedPartner: Color | undefined;
+  let cancelled = false;
+  if (records[offerIndex]?.[0][1] === "OFFER_TRADE") {
+    for (const [action] of records.slice(offerIndex + 1)) {
+      const response = getTradeResponse(action);
+      if (response) responses.set(action[0], response);
+      else {
+        if (action[1] === "CONFIRM_TRADE") confirmedPartner = action[2][10];
+        if (action[1] === "CANCEL_TRADE") cancelled = true;
+        break;
+      }
+    }
+  }
+  return { responses, confirmedPartner, cancelled };
+}
 
 /**
  * Check if it's the local human player's turn.

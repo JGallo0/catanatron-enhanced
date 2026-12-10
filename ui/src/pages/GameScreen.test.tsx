@@ -76,9 +76,10 @@ vi.mock("../utils/apiClient", () => ({
   reclaimGame: vi.fn(),
   getSavedAccount: vi.fn().mockReturnValue(null),
 }));
-vi.mock("../components/Snackbar", () => ({
-  dispatchSnackbar: vi.fn(),
-}));
+vi.mock("../components/Snackbar", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../components/Snackbar")>();
+  return { ...actual, dispatchSnackbar: vi.fn(actual.dispatchSnackbar) };
+});
 vi.mock("notistack", () => ({
   useSnackbar: () => snackbar,
 }));
@@ -403,6 +404,88 @@ test("keeps the trade center open from the offer through confirmation with a cho
   await waitFor(() => expect(postAction).toHaveBeenLastCalledWith("game-123", confirm));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: /Central de Negociação/i })).not.toBeInTheDocument());
 }, 15000);
+
+test("shows trade replies together below the corresponding player cards", async () => {
+  const bundle: TradeOfferTuple = [1, 0, 0, 0, 0, 0, 0, 0, 1, 0];
+  const before = makeGameState({
+    colors: ["RED", "BLUE", "ORANGE", "WHITE"],
+    bot_colors: ["ORANGE", "WHITE"],
+    seat_names: { RED: "Ana", BLUE: "João", ORANGE: "Felire", WHITE: "Guiri" },
+    current_color: "RED",
+    current_turn_index: 0,
+    current_player_index: 0,
+    action_records: [],
+  });
+  const waiting = makeGameState({
+    ...before,
+    state_index: 14,
+    current_prompt: "DECIDE_TRADE",
+    is_resolving_trade: true,
+    action_records: [
+      [["RED", "OFFER_TRADE", bundle], null],
+      [["ORANGE", "REJECT_TRADE", [...bundle, 0]], null],
+    ],
+  });
+  const completed = makeGameState({
+    ...before,
+    state_index: 16,
+    action_records: [
+      ...waiting.action_records,
+      [["WHITE", "ACCEPT_TRADE", [...bundle, 0]], null],
+      [["RED", "CONFIRM_TRADE", [...bundle, "WHITE"]], null],
+    ],
+  });
+  vi.mocked(getState).mockResolvedValue(before);
+  vi.useFakeTimers();
+  const { container } = renderGameScreen({ initialEntry: "/games/game-123?seat=BLUE" });
+  await act(async () => vi.advanceTimersByTimeAsync(20));
+  expect(screen.getByTestId("board")).toBeInTheDocument();
+
+  const botSlot = (color: string) => within(
+    container.querySelector(`.cu-player-card.${color}`)!.parentElement!
+  );
+
+  vi.mocked(getState).mockResolvedValue(waiting);
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(screen.getByTestId("state-index")).toHaveTextContent("14");
+  expect(botSlot("ORANGE").getByText("Recusou")).toBeInTheDocument();
+  expect(botSlot("WHITE").queryByText("Aceitou")).not.toBeInTheDocument();
+  expect(container.querySelector(".action-spotlight-toast")?.textContent).not.toMatch(/Felire.*recus/i);
+  expect(snackbar.enqueueSnackbar).not.toHaveBeenCalledWith(
+    expect.stringMatching(/Felire.*recus/i), expect.anything()
+  );
+
+  vi.mocked(getState).mockResolvedValue(completed);
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(botSlot("ORANGE").getByText("Recusou")).toBeInTheDocument();
+  expect(botSlot("WHITE").getByText("Aceitou")).toBeInTheDocument();
+
+  const nextOffer: OfferTradeAction = ["RED", "OFFER_TRADE", bundle];
+  vi.mocked(getState).mockResolvedValue({
+    ...waiting,
+    state_index: 17,
+    action_records: [...completed.action_records, [nextOffer, null]],
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(botSlot("ORANGE").queryByText("Recusou")).not.toBeInTheDocument();
+  expect(botSlot("WHITE").queryByText("Aceitou")).not.toBeInTheDocument();
+
+  vi.mocked(getState).mockResolvedValue({
+    ...before,
+    state_index: 20,
+    action_records: [
+      ...completed.action_records,
+      [nextOffer, null],
+      [["BLUE", "REJECT_TRADE", [...bundle, 0]], null],
+      [["ORANGE", "REJECT_TRADE", [...bundle, 0]], null],
+      [["WHITE", "REJECT_TRADE", [...bundle, 0]], null],
+    ],
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(screen.getAllByText("Recusou")).toHaveLength(3);
+  await act(async () => vi.advanceTimersByTimeAsync(4500));
+  expect(screen.queryByText("Recusou")).not.toBeInTheDocument();
+});
 
 test("cycles pacing speed across Normal, Rápida, and Turbo and persists catan_game_speed_v1", async () => {
   vi.mocked(getState).mockResolvedValue(baseState);

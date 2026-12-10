@@ -18,6 +18,7 @@ import type {
 } from "../utils/api.types";
 import { getPlayerColorMeta, getResourceMeta } from "../config/assetRegistry";
 import { useLanguage } from "../i18n";
+import { findLatestTradeOffer, getTradeOfferOutcome } from "../utils/stateUtils";
 import {
   resolvePlayerDisplayName,
   resolveSeatAvatarProps,
@@ -171,16 +172,7 @@ export default function TradeModal({
   }, [gameState, effectiveColor, colorMeta]);
 
   const records = gameState?.action_records ?? [];
-  let activeOfferIndex = -1;
-  if (reviewingActiveOffer) {
-    for (let i = records.length - 1; i >= 0; i--) {
-      const [action] = records[i];
-      if (action[1] === "OFFER_TRADE" && action[0] === effectiveColor) {
-        activeOfferIndex = i;
-        break;
-      }
-    }
-  }
+  const activeOfferIndex = reviewingActiveOffer ? findLatestTradeOffer(records, effectiveColor) : -1;
   const offerIndex = activeOfferIndex >= 0 ? activeOfferIndex : trackedOffer;
   const offerAction = offerIndex === null ? undefined : records[offerIndex]?.[0];
   const offerBundle = offerAction?.[1] === "OFFER_TRADE" ? offerAction[2] : gameState?.current_trade;
@@ -191,20 +183,7 @@ export default function TradeModal({
     if (open && activeOfferIndex >= 0) setTrackedOffer(activeOfferIndex);
   }, [open, activeOfferIndex]);
 
-  const responses = new Map<Color, "accepted" | "declined">();
-  let confirmedPartner: Color | undefined;
-  let cancelled = false;
-  if (offerIndex !== null) {
-    for (const [action] of records.slice(offerIndex + 1)) {
-      if (action[1] === "ACCEPT_TRADE") responses.set(action[0], "accepted");
-      else if (action[1] === "REJECT_TRADE") responses.set(action[0], "declined");
-      else {
-        if (action[1] === "CONFIRM_TRADE") confirmedPartner = action[2][10] as Color;
-        if (action[1] === "CANCEL_TRADE") cancelled = true;
-        break;
-      }
-    }
-  }
+  const { responses, confirmedPartner, cancelled } = getTradeOfferOutcome(records, offerIndex ?? -1);
 
   const confirmActions = reviewingActiveOffer && gameState?.current_prompt === "DECIDE_ACCEPTEES"
     ? gameState.current_playable_actions.filter(

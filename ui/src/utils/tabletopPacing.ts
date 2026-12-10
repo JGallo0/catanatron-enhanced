@@ -9,7 +9,7 @@ import type {
   ResourceCard,
   Tile,
 } from "./api.types";
-import { playerKey } from "./stateUtils";
+import { getTradeResponse, playerKey } from "./stateUtils";
 import { getPlayerColorMeta, getResourceMeta } from "../config/assetRegistry";
 import { resolvePlayerDisplayName } from "../config/botCatalog";
 import { getCurrentLanguage, type AppLanguage } from "../i18n";
@@ -432,8 +432,7 @@ function shortTileLabel(tile: Tile): string {
 
 /**
  * Formats an action record into a scannable, high-legibility top-of-map spotlight card.
- * Returns null for actions already surfaced by dedicated banners (END_TURN, MOVE_ROBBER,
- * DISCARD_RESOURCE) so they never overwrite or duplicate high-impact events.
+ * Returns null for actions shown in dedicated banners or under player cards.
  */
 export function buildActionSpotlightMeta(
   gameState: GameState,
@@ -447,7 +446,8 @@ export function buildActionSpotlightMeta(
   if (
     actionType === "END_TURN" ||
     actionType === "MOVE_ROBBER" ||
-    actionType === "DISCARD_RESOURCE"
+    actionType === "DISCARD_RESOURCE" ||
+    getTradeResponse(action)
   ) {
     return null;
   }

@@ -63,7 +63,13 @@ import {
   setPerspective,
 } from "../utils/apiClient";
 import { dispatchSnackbar } from "../components/Snackbar";
-import { getHumanColor, playerKey } from "../utils/stateUtils";
+import {
+  findLatestTradeOffer,
+  getHumanColor,
+  getTradeOfferOutcome,
+  getTradeResponse,
+  playerKey,
+} from "../utils/stateUtils";
 import AnalysisBox from "../components/AnalysisBox";
 import { getPlayerColorMeta } from "../config/assetRegistry";
 import { getSavedAccountAvatarSummary } from "../config/avatarCatalog";
@@ -141,6 +147,7 @@ import { useBoardSkin } from "../utils/boardSkin";
 import { useGameMusic } from "../hooks/useGameMusic";
 
 const VALID_COLORS = new Set<Color>(["RED", "BLUE", "ORANGE", "WHITE"]);
+const TRADE_REPLIES_LINGER_MS = 4200;
 
 function describePromptBanner(
   gameState: GameState,
@@ -268,6 +275,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
   const [discardDrops, setDiscardDrops] = useState<FloatingDiscardFX[]>([]);
   const [yieldFX, setYieldFX] = useState<FloatingYieldFX[]>([]);
   const [vpFX, setVpFX] = useState<FloatingVpFX[]>([]);
+  const [recentTradeOfferIndex, setRecentTradeOfferIndex] = useState(-1);
   const [robberNotice, setRobberNotice] = useState<
     (RobberNoticeFX & { id: number }) | null
   >(null);
@@ -365,6 +373,25 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
       : null;
   const displayGameState =
     isRollingDice && activePreRollState ? activePreRollState : gs;
+  const tradeRecords = displayGameState?.action_records;
+  const latestTradeOfferIndex = useMemo(
+    () => findLatestTradeOffer(tradeRecords ?? []),
+    [tradeRecords]
+  );
+  const tradeIsOpen = Boolean(displayGameState?.is_resolving_trade) ||
+    displayGameState?.current_prompt === "DECIDE_TRADE" ||
+    displayGameState?.current_prompt === "DECIDE_ACCEPTEES";
+  const tradeResponses = useMemo(() => {
+    if (replayMode || !tradeRecords || latestTradeOfferIndex < 0) return undefined;
+    if (!tradeIsOpen && recentTradeOfferIndex !== latestTradeOfferIndex) return undefined;
+    return getTradeOfferOutcome(tradeRecords, latestTradeOfferIndex).responses;
+  }, [replayMode, tradeRecords, latestTradeOfferIndex, tradeIsOpen, recentTradeOfferIndex]);
+
+  useEffect(() => {
+    if (tradeIsOpen || recentTradeOfferIndex < 0) return;
+    const timer = setTimeout(() => setRecentTradeOfferIndex(-1), TRADE_REPLIES_LINGER_MS);
+    return () => clearTimeout(timer);
+  }, [gameId, tradeIsOpen, recentTradeOfferIndex]);
   const introActive = Boolean(
     gs &&
       !replayMode &&
@@ -553,6 +580,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
     setYieldFX([]);
     setCardGainBatches([]);
     setVpFX([]);
+    setRecentTradeOfferIndex(-1);
     setRobberNotice(null);
     setRobbedEvent(null);
     setAwardQueue([]);
@@ -1125,6 +1153,11 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
       );
       const latestRecord = latestActionRecord;
       const allRecords = gs.action_records || [];
+      if (batchFx.newRecords.some(([action]) =>
+        getTradeResponse(action) || action[1] === "CONFIRM_TRADE" || action[1] === "CANCEL_TRADE"
+      )) {
+        setRecentTradeOfferIndex(findLatestTradeOffer(allRecords));
+      }
       const batchRollRecord = findLatestRollRecord(batchFx.newRecords);
       const batchRollIndex = batchRollRecord
         ? allRecords.lastIndexOf(batchRollRecord)
@@ -1923,6 +1956,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
           discardDrops={discardDrops}
           yieldFX={yieldFX}
           vpFX={vpFX}
+          tradeResponses={tradeResponses}
           activeTaunts={activeTaunts}
         />
 
@@ -2237,7 +2271,8 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
           <div
             className={cn("game-alert-stage", {
               "game-alert-stage--below-seat-fx":
-                yieldFX.length > 0 || discardDrops.length > 0 || vpFX.length > 0,
+                yieldFX.length > 0 || discardDrops.length > 0 || vpFX.length > 0 ||
+                Boolean(tradeResponses?.size),
             })}
           >
             {activeTopAlert === "turn" && turnPauseBanner && (
