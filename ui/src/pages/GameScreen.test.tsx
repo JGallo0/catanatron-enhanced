@@ -55,6 +55,10 @@ vi.mock("../utils/gameAudio", () => ({
 }));
 
 vi.mock("../utils/apiClient", () => ({
+  getBoardReadiness: vi.fn().mockResolvedValue({
+    room: { status: "PAUSED", my_color: "RED", seats: [] },
+    ready_colors: [],
+  }),
   getState: vi.fn(),
   postAction: vi.fn(),
   getMctsAnalysis: vi.fn(),
@@ -1412,9 +1416,34 @@ test("allows any seated human in a multiplayer room to save and pause the match 
   expect(screen.getByTestId("game-paused-overlay")).toHaveTextContent(
     /Salva por Bruno no turno 12/i
   );
+  expect(await screen.findByRole("button", { name: "Pronto para continuar" })).toBeEnabled();
   expect(
     await screen.findByRole("button", { name: /Ir para Sala de Retomada/i })
   ).toBeInTheDocument();
+});
+
+test.each([
+  { action: ["RED", "PLAY_MONOPOLY", "ORE"], badge: "MONOPÓLIO", resource: true },
+  { action: ["RED", "PLAY_ROAD_BUILDING", null], badge: "CONSTRUÇÃO DE ESTRADAS", resource: false },
+] as const)("reveals $badge over the board when it is played", async ({ action, badge, resource }) => {
+  const before = makeGameState({
+    state_index: 5, current_color: "RED", bot_colors: ["RED"], action_records: [],
+  });
+  const after = makeGameState({
+    ...before, state_index: 6,
+    action_records: [[action, null]] as GameState["action_records"],
+  });
+  const step = deferred<GameState>();
+  vi.mocked(getState).mockResolvedValue(before);
+  vi.mocked(postAction).mockReturnValue(step.promise);
+  const { container } = renderGameScreen({ initialEntry: "/games/game-123?seat=BLUE" });
+  await screen.findByTestId("board");
+  await act(async () => {
+    step.resolve(after);
+    await step.promise;
+  });
+  await waitFor(() => expect(container.querySelector(".game-dev-reveal")).toHaveTextContent(badge));
+  expect(Boolean(container.querySelector(".game-dev-reveal__resource"))).toBe(resource);
 });
 
 test("renders at most one top-of-map alert at a time (never stacks turn banner and action spotlight)", async () => {

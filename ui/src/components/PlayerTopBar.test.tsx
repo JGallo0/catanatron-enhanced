@@ -43,6 +43,8 @@ describe("PlayerTopBar", () => {
     expect(screen.getAllByTestId("player-avatar")).toHaveLength(4);
     expect(container.querySelector("img[src*='/illustrations/avatars/']")).toBeNull();
     expect(screen.getByText("Capitão Convidado")).toBeInTheDocument();
+    const activeLabel = screen.getByText("NA VEZ");
+    expect(activeLabel.closest(".cu-player-card")).toHaveClass("cu-player-card--active", state.current_color);
     expect(screen.getByText("Creitu")).toBeInTheDocument();
     expect(screen.getByText("Felire")).toBeInTheDocument();
     expect(screen.getByText("Guire")).toBeInTheDocument();

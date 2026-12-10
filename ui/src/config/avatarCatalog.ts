@@ -1292,6 +1292,8 @@ export function randomizeUnlockedAvatar(
       outfitTrim: pickRandom(AVATAR_COLOR_SWATCHES.outfitTrim).hex,
       mount: pickRandom(AVATAR_COLOR_SWATCHES.mount).hex,
       backpack: randomBackpack,
+      mouth: AVATAR_COLOR_SWATCHES.mouth[0].hex,
+      background: AVATAR_COLOR_SWATCHES.background[0].hex,
     },
     skin: skinV1,
     eyes: v1EyesFromV2EyeStyle(eyeStyle),

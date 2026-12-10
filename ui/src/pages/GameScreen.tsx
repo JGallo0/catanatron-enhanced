@@ -33,6 +33,8 @@ import PlayerTopBar, {
   type FloatingYieldFX,
 } from "../components/PlayerTopBar";
 import CardGainOverlay from "../components/CardGainOverlay";
+import BoardResumeControls from "../components/BoardResumeControls";
+import { CardArtIllustration } from "../components/icons/GameIcons";
 import RobbedOverlay from "../components/RobbedOverlay";
 import AwardConquestOverlay from "../components/AwardConquestOverlay";
 import { getCardGains } from "../utils/cardGains";
@@ -242,6 +244,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
 
   const [spotlightToast, setSpotlightToast] =
     useState<SpotlightToastData | null>(null);
+  const [cardReveals, setCardReveals] = useState<SpotlightToastData[]>([]);
   const [diceStage, setDiceStage] = useState<{
     open: boolean;
     rolling: boolean;
@@ -528,6 +531,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
     prevWinnerRef.current = null;
     latestStateIndexRef.current = null;
     lastShownRollIndexRef.current = -1;
+    setCardReveals([]);
     nextBotReadyAtRef.current = 0;
     hasAbandonedRef.current = false;
     lastSeenMessageIdRef.current = 0;
@@ -1309,6 +1313,13 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
       const spotlightMeta = spotlightRecord
         ? buildActionSpotlightMeta(gs, spotlightRecord, activeLang)
         : null;
+      if (!replayMode) {
+        const reveals = batchFx.newRecords.flatMap((record) => {
+          const meta = buildActionSpotlightMeta(gs, record, activeLang);
+          return meta?.cardReveal ? [{ ...meta, id: fxCounterRef.current++ }] : [];
+        });
+        if (reveals.length) setCardReveals((pending) => [...pending, ...reveals]);
+      }
 
       if (batchFx.robberEvent) {
         // Dedicated Robber card owns the single alert slot; clear any prior spotlight
@@ -1687,6 +1698,17 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
     enqueueSnackbar,
     closeSnackbar,
   ]);
+
+  const visibleCardReveal = isRollingDice || replayMode || gs?.is_paused || gs?.winning_color
+    ? undefined : cardReveals[0];
+  useEffect(() => {
+    if (!visibleCardReveal) return;
+    const timer = setTimeout(
+      () => setCardReveals((pending) => pending.slice(1)),
+      visibleCardReveal.cardReveal?.card === "MONOPOLY" ? 3100 : 2300
+    );
+    return () => clearTimeout(timer);
+  }, [visibleCardReveal]);
 
   if (!gs) {
     return (
@@ -2306,7 +2328,10 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
                 className={cn(
                   "action-spotlight-toast",
                   `action-spotlight-toast--${spotlightToast.category}`,
-                  { "action-spotlight-toast--high": spotlightToast.highPriority }
+                  {
+                    "action-spotlight-toast--high": spotlightToast.highPriority,
+                    "action-spotlight-toast--dev-reveal": Boolean(spotlightToast.cardReveal),
+                  }
                 )}
                 style={
                   {
@@ -2368,6 +2393,24 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
           </div>
         );
       })()}
+
+      {visibleCardReveal?.cardReveal && (
+        <div key={visibleCardReveal.id} role="status" className={cn("game-dev-reveal", {
+          "game-dev-reveal--monopoly": visibleCardReveal.cardReveal.card === "MONOPOLY",
+        })}>
+          <div className="game-dev-reveal__arts">
+            <CardArtIllustration cardType={visibleCardReveal.cardReveal.card} className="game-dev-reveal__card" />
+            {visibleCardReveal.cardReveal.card === "MONOPOLY" && (
+              <CardArtIllustration resource={visibleCardReveal.cardReveal.resource}
+                className="game-dev-reveal__card game-dev-reveal__resource" />
+            )}
+          </div>
+          <div className="game-dev-reveal__caption">
+            <strong>{visibleCardReveal.badge}</strong>
+            <span>{visibleCardReveal.text}</span>
+          </div>
+        </div>
+      )}
 
       {!isRollingDice && cardGainBatches.length > 0 && (
         <CardGainOverlay
@@ -2544,10 +2587,14 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
             </p>
             <p className="game-paused-overlay__note">
               {t(
-                "O tabuleiro está congelado e nenhum jogador será substituído por Bot. Quando todos os jogadores humanos estiverem prontos para voltar, entrem juntos na Sala de Retomada para continuar exatamente de onde pararam.",
-                "The board is frozen and no player will be replaced by a Bot. When all human players are ready to return, join the Resume Room together to continue right where you left off."
+                  "Confirme quando estiver pronto. A partida continua nesta mesa quando todos os humanos confirmarem.",
+                  "Confirm when you are ready. The match continues at this table once all human players confirm."
               )}
             </p>
+            {gameId && gs.room_code && (
+              <BoardResumeControls key={`${gameId}:${gs.paused_at ?? ""}`}
+                gameId={gameId} roomCode={gs.room_code} />
+            )}
             <div className="game-paused-overlay__actions">
               {gs.room_code && (
                 <button

@@ -369,8 +369,11 @@ describe("tabletopPacing", () => {
       badge: "MONOPÓLIO",
       icon: "💎",
       highPriority: true,
+      cardReveal: { card: "MONOPOLY", resource: "ORE" },
     });
     expect(mono!.durationMs).toBeGreaterThanOrEqual(6000);
+    expect(buildActionSpotlightMeta(gs, [["RED", "PLAY_ROAD_BUILDING", null], null], "pt"))
+      .toMatchObject({ badge: "CONSTRUÇÃO DE ESTRADAS", cardReveal: { card: "ROAD_BUILDING" } });
 
     const yop = buildActionSpotlightMeta(
       gs,

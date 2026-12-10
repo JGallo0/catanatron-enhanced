@@ -125,6 +125,31 @@ def test_any_human_can_pause_and_save_blocks_actions_and_prevents_takeover(clien
     assert r_act.status_code == 409
 
 
+def test_resume_on_board_requires_each_human_to_confirm(client):
+    room_code, game_id, host_token, friend_token = _create_two_human_one_bot_match(client)
+    pause = client.post(f"/api/games/{game_id}/pause", json={"color": "RED", "seat_token": host_token})
+    assert pause.status_code == 200
+    url = f"/api/rooms/{room_code}/board-ready"
+    assert client.post(url).status_code == 403
+    host = {"X-Seat-Token": host_token}
+    friend = {"X-Seat-Token": friend_token}
+    assert client.get(url, headers=friend).get_json()["ready_colors"] == []
+    first = client.post(url, headers=host).get_json()
+    assert first["ready_colors"] == ["RED"]
+    assert first["room"]["status"] == "PAUSED"
+    cancelled = client.delete(url, headers=host).get_json()
+    assert cancelled["ready_colors"] == []
+    waiting = client.post(url, headers=friend).get_json()
+    assert waiting["room"]["status"] == "PAUSED"
+    assert waiting["ready_colors"] == ["BLUE"]
+    assert client.delete(url, headers=friend).status_code == 200
+    assert client.post(url, headers=host).get_json()["ready_colors"] == ["RED"]
+    last = client.post(url, headers=friend).get_json()
+    assert last["room"]["status"] == "IN_PROGRESS"
+    assert last["room"]["game_id"] == game_id
+    assert client.post(url, headers=friend).status_code == 200
+
+
 def test_resume_requires_all_humans_present_and_restores_play(client):
     room_code, game_id, host_token, friend_token = _create_two_human_one_bot_match(
         client
