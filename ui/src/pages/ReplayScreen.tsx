@@ -15,37 +15,55 @@ import { Divider } from "@mui/material";
 import ReplayBox from "../components/ReplayBox";
 import LanguageToggle from "../components/LanguageToggle";
 
-function ReplayScreen() {
-  const { gameId } = useParams();
+function replayError(error: unknown): string {
+  const description = (error as { response?: { data?: { description?: unknown } } })
+    ?.response?.data?.description;
+  return typeof description === "string" && description
+    ? description
+    : "Não foi possível carregar esta partida.";
+}
+
+function ReplayForGame({ gameId }: { gameId: string }) {
   const { state, dispatch } = useContext(store);
   const [latestStateIndex, setLatestStateIndex] = useState<number>(0);
   const [stateIndex, setStateIndex] = useState<number>(0);
+  const [hasLoadedState, setHasLoadedState] = useState(false);
+  const [error, setError] = useState("");
 
   const handlePrevState = () => setStateIndex((prev) => Math.max(prev - 1, 0));
   const handleNextState = () => setStateIndex((prev) => Math.min(prev + 1, latestStateIndex));
 
   useEffect(() => {
-    if (!gameId) return;
-
-    (async () => {
-      const latestState = await getState(gameId, "latest");
-      dispatch({ type: ACTIONS.SET_GAME_STATE, data: latestState });
-      setLatestStateIndex(latestState.state_index);
-    })();
-  }, [gameId, dispatch]);
+    let cancelled = false;
+    getState(gameId, "latest")
+      .then((latestState) => {
+        if (!cancelled) setLatestStateIndex(latestState.state_index);
+      })
+      .catch((loadError) => {
+        if (!cancelled) setError(replayError(loadError));
+      });
+    return () => { cancelled = true; };
+  }, [gameId]);
 
   useEffect(() => {
-    if (!gameId) {
-      return;
-    }
-
-    (async () => {
-      const gameState = await getState(gameId, stateIndex);
-      dispatch({ type: ACTIONS.SET_GAME_STATE, data: gameState });
-    })();
+    let cancelled = false;
+    getState(gameId, stateIndex)
+      .then((gameState) => {
+        if (cancelled) return;
+        dispatch({ type: ACTIONS.SET_GAME_STATE, data: gameState });
+        setHasLoadedState(true);
+      })
+      .catch((loadError) => {
+        if (!cancelled) setError(replayError(loadError));
+      });
+    return () => { cancelled = true; };
   }, [gameId, stateIndex, dispatch]);
 
-  if (!state.gameState) {
+  if (error) {
+    return <main className="catan-replay-screen"><p role="alert">{error}</p></main>;
+  }
+
+  if (!hasLoadedState || !state.gameState) {
     return (
       <main className="catan-replay-screen">
         <GridLoader
@@ -69,7 +87,7 @@ function ReplayScreen() {
         }}
       >
         <h1 className="logo" style={{ margin: 0 }}>
-          Rule the Isle
+          {state.gameState.edition === "republica" ? "Mesa da República" : "Rule the Isle"}
         </h1>
         <LanguageToggle compact />
       </div>
@@ -90,4 +108,7 @@ function ReplayScreen() {
   );
 }
 
-export default ReplayScreen;
+export default function ReplayScreen() {
+  const { gameId } = useParams();
+  return gameId ? <ReplayForGame key={gameId} gameId={gameId} /> : null;
+}

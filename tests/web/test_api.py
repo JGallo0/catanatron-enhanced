@@ -629,6 +629,7 @@ def test_latest_state_no_store_and_since_index_fast_path(client):
     assert "no-store" in unchanged_res.headers.get("Cache-Control", "")
     assert json.loads(unchanged_res.data) == {
         "unchanged": True,
+        "edition": "ilha",
         "state_index": head_idx,
     }
 

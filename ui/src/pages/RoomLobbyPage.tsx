@@ -81,6 +81,8 @@ export default function RoomLobbyPage() {
   const navigate = useNavigate();
 
   const [room, setRoom] = useState<RoomState | null>(null);
+  const isRepublica = room?.edition === "republica";
+  const lobbyPath = isRepublica ? "/republica" : "/";
   const [playerName, setPlayerName] = useState(() => {
     const saved = getSavedAccount();
     if (saved?.display_name) return saved.display_name;
@@ -260,11 +262,11 @@ export default function RoomLobbyPage() {
       setError("");
       await closeRoom(room.room_code, getStoredToken(room.room_code));
       setRoomGone(true);
-      navigate("/");
+      navigate(lobbyPath);
     } catch (err: any) {
       if (err?.response?.status === 404 || err?.response?.status === 410) {
         setRoomGone(true);
-        navigate("/");
+        navigate(lobbyPath);
         return;
       }
       setClosingRoom(false);
@@ -283,11 +285,11 @@ export default function RoomLobbyPage() {
       setLeavingRoom(true);
       setError("");
       await leaveRoom(room.room_code, getStoredToken(room.room_code));
-      navigate("/");
+      navigate(lobbyPath);
     } catch (err: any) {
       if (err?.response?.status === 404 || err?.response?.status === 410) {
         setRoomGone(true);
-        navigate("/");
+        navigate(lobbyPath);
         return;
       }
       setLeavingRoom(false);
@@ -310,10 +312,10 @@ export default function RoomLobbyPage() {
     handleSeatOrbitChange,
     triggerEmote,
   } = useSharedStageRealtime({
-    topic: room && normalizedCode ? `stage:lobby:${normalizedCode}` : null,
+    topic: room && !isRepublica && normalizedCode ? `stage:lobby:${normalizedCode}` : null,
     mySeatColor: room?.my_color ?? null,
     myDisplayName: account?.display_name ?? playerName,
-    enabled: Boolean(room && normalizedCode),
+    enabled: Boolean(room && !isRepublica && normalizedCode),
   });
 
   if (!room && !error) {
@@ -364,7 +366,7 @@ export default function RoomLobbyPage() {
       primary: "#94a3b8",
     };
     const labelName = seat.is_bot
-      ? isOfficialBotName(seat.player_name)
+      ? isRepublica || isOfficialBotName(seat.player_name)
         ? seat.player_name
         : pickBotNameDeterministic(idx, seat.color)
       : localizeGuestDisplayName(
@@ -386,7 +388,7 @@ export default function RoomLobbyPage() {
     >
       <header className="room-lobby-topbar">
         <div className="room-lobby-topbar__left">
-          <Link to="/" className="room-lobby-back">
+          <Link to={lobbyPath} className="room-lobby-back">
             ← {t("Voltar", "Back")}
           </Link>
           <span className="room-lobby-code-pill">
@@ -395,7 +397,9 @@ export default function RoomLobbyPage() {
         </div>
 
         <div className="room-lobby-topbar__brand">
-          <span className="room-lobby-brand-title">RULE THE ISLE</span>
+          <span className="room-lobby-brand-title">
+            {isRepublica ? "Mesa da República" : "RULE THE ISLE"}
+          </span>
           <small className="room-lobby-brand-sub">
             {isPausedRoom
               ? t(
@@ -581,7 +585,7 @@ export default function RoomLobbyPage() {
                 const isOpenHuman =
                   seat.player_key === "HUMAN" && !seat.claimed;
                 const displaySeatName = seat.is_bot
-                  ? isOfficialBotName(seat.player_name)
+                  ? isRepublica || isOfficialBotName(seat.player_name)
                     ? seat.player_name
                     : pickBotNameDeterministic(idx)
                   : isOpenHuman
@@ -593,6 +597,7 @@ export default function RoomLobbyPage() {
 
                 const resolvedAvatar = !isOpenHuman
                   ? resolveSeatAvatarProps({
+                      edition: room.edition,
                       color: seat.color,
                       isBot: seat.is_bot,
                       seatIndex: idx,

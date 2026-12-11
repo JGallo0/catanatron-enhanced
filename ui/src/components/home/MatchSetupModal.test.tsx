@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import MatchSetupModal from "./MatchSetupModal";
 import { OFFICIAL_BOT_NAMES, OPEN_SEAT_LABEL } from "../../config/botCatalog";
+import * as republicaBots from "../../config/republicaBotCatalog";
 import {
   createGame,
   createRoom,
@@ -30,6 +31,54 @@ describe("MatchSetupModal", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.mocked(listLeagues).mockResolvedValue([]);
+  });
+
+  test("limita o seletor aos bots da República e cria a sala na edição privada", async () => {
+    const user = userEvent.setup();
+    vi.mocked(createRoom).mockResolvedValueOnce({
+      room_code: "REP123",
+      seat_token: "seat-republica",
+      room: {
+        room_code: "REP123",
+        status: "WAITING",
+        game_id: null,
+        is_host: true,
+        my_color: "RED",
+        config: {
+          map_template: "BASE",
+          vps_to_win: 10,
+          discard_limit: 7,
+          friendly_robber: false,
+        },
+        seats: [],
+      },
+    });
+
+    render(
+      <MatchSetupModal
+        edition="republica"
+        republicaBots={republicaBots}
+        mode="room"
+        onClose={() => {}}
+        defaultHostName="João"
+        account={{ username: "joao", display_name: "João", auth_token: "sess_joao" }}
+        onGameCreated={() => {}}
+        onRoomCreated={() => {}}
+      />
+    );
+
+    await user.click(screen.getByRole("combobox", { name: /Jogador 4/i }));
+    const roster = await screen.findByRole("listbox");
+    expect(within(roster).queryByRole("option", { name: /Guiri/i })).not.toBeInTheDocument();
+    await user.click(within(roster).getByRole("option", { name: /Cassão/ }));
+    expect(screen.queryByTestId("room-mode-league")).not.toBeInTheDocument();
+    expect(listLeagues).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: /Criar Sala e Gerar Link/i }));
+    expect(createRoom).toHaveBeenCalledWith(expect.objectContaining({
+      edition: "republica",
+      seats: expect.arrayContaining([expect.objectContaining({ player_name: "Cassão" })]),
+    }));
   });
 
   test("renders updated map labels, single difficulty selector, and creates solo match with chosen bots", async () => {

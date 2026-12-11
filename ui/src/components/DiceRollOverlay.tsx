@@ -12,6 +12,7 @@ export type DiceRollOverlayProps = {
   dice: [number, number] | null;
   rollerName: string;
   rollerColor: Color;
+  anchor?: { x: number; y: number; scale: number };
 };
 
 export default function DiceRollOverlay({
@@ -21,6 +22,7 @@ export default function DiceRollOverlay({
   dice,
   rollerName,
   rollerColor,
+  anchor,
 }: DiceRollOverlayProps) {
   const { language, t } = useLanguage();
   if (!open || !dice) return null;
@@ -34,12 +36,20 @@ export default function DiceRollOverlay({
   return (
     <div
       className={cn("tabletop-dice-stage", {
+        "tabletop-dice-stage--board-anchored": anchor,
         "is-rolling": isPhysicallySpinning,
         "is-settled": !isPhysicallySpinning,
         "is-hot": isHot,
         "is-seven": isSeven,
       })}
-      style={{ "--roller-color": palette.primary } as React.CSSProperties}
+      style={{
+        "--roller-color": palette.primary,
+        ...(anchor && {
+          left: anchor.x,
+          top: anchor.y,
+          transform: `translate(-50%, -50%) scale(${anchor.scale})`,
+        }),
+      } as React.CSSProperties}
       role="status"
       aria-live="polite"
     >

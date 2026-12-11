@@ -23,6 +23,13 @@
     right: 14px;
   }
 
+  &--board-anchored {
+    position: absolute;
+    right: auto;
+    z-index: 32;
+    animation: tabletop-dice-anchored-enter 0.24s ease-out;
+  }
+
   &.is-hot {
     /* Subtle warm aura */
   }
@@ -192,6 +199,11 @@
     color: #fca5a5;
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55), 0 0 20px rgba(239, 68, 68, 0.35);
   }
+}
+
+@keyframes tabletop-dice-anchored-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 @keyframes tabletop-dice-enter {

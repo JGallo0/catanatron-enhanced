@@ -79,6 +79,7 @@ import {
   resolvePlayerDisplayName,
 } from "../config/botCatalog";
 import {
+  TAUNT_CATALOG,
   TAUNT_COOLDOWN_MS,
   TAUNT_DISPLAY_MS,
   type TauntDefinition,
@@ -247,6 +248,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
   const [isAbandoning, setIsAbandoning] = useState(false);
   const [isReclaiming, setIsReclaiming] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadedGameId, setLoadedGameId] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const hasAbandonedRef = useRef(false);
 
@@ -349,7 +351,29 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
   const tauntNonceRef = useRef<number>(1);
   const lastBotTauntAtRef = useRef<number>(0);
 
-  const gs = state.gameState;
+  const gs = state.gameState?.edition === "republica" && loadedGameId !== gameId
+    ? null
+    : state.gameState;
+  const isRepublica = gs?.edition === "republica";
+  const lobbyPath = isRepublica ? "/republica" : "/";
+  const [republicaTaunts, setRepublicaTaunts] = useState<TauntDefinition[]>([]);
+  const activeTauntCatalog = isRepublica ? republicaTaunts : TAUNT_CATALOG;
+  const tauntCatalogRef = useRef(activeTauntCatalog);
+  tauntCatalogRef.current = activeTauntCatalog;
+
+  useEffect(() => {
+    if (!isRepublica) return;
+    let cancelled = false;
+    void import("../config/republicaTauntCatalog")
+      .then(({ REPUBLICA_TAUNTS }) => {
+        if (!cancelled) setRepublicaTaunts(REPUBLICA_TAUNTS);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isRepublica]);
+
   gsRef.current = gs;
   perspectiveRef.current = state.perspective;
   const topHudRef = useRef<HTMLDivElement>(null);
@@ -525,7 +549,8 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
             const parsed = parseTauntMessage(
               msg.body,
               msg.kind,
-              languageRef.current
+              languageRef.current,
+              tauntCatalogRef.current
             );
             if (parsed.taunt) {
               triggerPortraitTaunt(msg.color, parsed.taunt, true);
@@ -718,6 +743,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
         const gameState = await getState(gameId, stateIndex as StateIndex);
         if (!cancelled) {
           setLoadError(null);
+          setLoadedGameId(gameId);
           dispatch({ type: ACTIONS.SET_GAME_STATE, data: gameState });
         }
       } catch (err: unknown) {
@@ -1423,16 +1449,16 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
           if (recType === "MOVE_ROBBER" && Array.isArray(recVal)) {
             const victim = recVal[1] as Color | undefined;
             if (victim && gs.bot_colors.includes(victim)) {
-              botReaction = { color: victim, tauntId: "furioso_ladrao" };
+              botReaction = { color: victim, tauntId: isRepublica ? "olha_trairagem" : "furioso_ladrao" };
             } else if (victim && gs.bot_colors.includes(actorColor)) {
-              botReaction = { color: actorColor, tauntId: "olho_vivo" };
+              botReaction = { color: actorColor, tauntId: isRepublica ? "quedi_a_paia" : "olho_vivo" };
             }
           } else if (
             gs.winning_color &&
             !prevWinnerRef.current &&
             gs.bot_colors.includes(gs.winning_color)
           ) {
-            botReaction = { color: gs.winning_color, tauntId: "ouro" };
+            botReaction = { color: gs.winning_color, tauntId: isRepublica ? "praca_nossa" : "ouro" };
           } else if (
             gs.bot_colors.includes(actorColor) &&
             (recType === "BUILD_SETTLEMENT" || recType === "BUILD_CITY")
@@ -1444,12 +1470,12 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
               0;
             const targetVp = gs.game?.vps_to_win ?? 10;
             if (vps >= Math.max(4, targetVp - 2)) {
-              botReaction = { color: actorColor, tauntId: "ouro" };
+              botReaction = { color: actorColor, tauntId: isRepublica ? "praca_nossa" : "ouro" };
             }
           }
 
           if (botReaction) {
-            const def = getTauntById(botReaction.tauntId, activeLang);
+            const def = getTauntById(botReaction.tauntId, activeLang, tauntCatalogRef.current);
             if (def) {
               lastBotTauntAtRef.current = nowTs;
               triggerPortraitTaunt(botReaction.color, def, false);
@@ -1462,7 +1488,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
     prevStateRef.current = gs;
     prevStateIndexRef.current = gs.state_index;
     prevWinnerRef.current = gs.winning_color;
-  }, [gs, latestActionRecord, replayMode, mySeatColor, gameId, triggerPortraitTaunt]);
+  }, [gs, latestActionRecord, replayMode, mySeatColor, gameId, isRepublica, triggerPortraitTaunt]);
 
   const handleDismissIntro = () => {
     if (introTimerRef.current) clearTimeout(introTimerRef.current);
@@ -1523,7 +1549,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
     if (!gameId || !gs || !mySeatColor || replayMode || tauntCoolingDown) {
       return;
     }
-    const def = getTauntById(tauntId, language);
+    const def = getTauntById(tauntId, language, activeTauntCatalog);
     if (!def) return;
 
     setTauntPickerOpen(false);
@@ -1540,7 +1566,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
 
     try {
       const sent = await sendGameMessage(gameId, {
-        body: encodeTauntBody(def.id),
+        body: encodeTauntBody(def.id, activeTauntCatalog),
         color: mySeatColor,
         senderName: resolvePlayerDisplayName(
           gs,
@@ -1800,17 +1826,25 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
   const devCardsRemaining = gs.development_listdeck
     ? Object.values(gs.development_listdeck).reduce((a, b) => a + b, 0)
     : 0;
-  const tauntCatalog = getTauntCatalog(language);
+  const tauntCatalog = getTauntCatalog(language, activeTauntCatalog);
+  const diceOverlay = {
+    open: Boolean(diceStage?.open),
+    rolling: Boolean(diceStage?.rolling),
+    settling: Boolean(diceStage?.settling),
+    dice: diceStage?.dice ?? null,
+    rollerName: diceStage?.rollerName ?? "",
+    rollerColor: diceStage?.rollerColor ?? gs.current_color,
+  };
 
   return (
     <main
-      className="catan-game-screen"
+      className={cn("catan-game-screen", { "catan-game-screen--republica": isRepublica })}
       style={hudClearance ? ({
         "--match-top-clearance": `${hudClearance.top}px`,
         "--match-bottom-clearance": `${hudClearance.bottom}px`,
       } as React.CSSProperties) : undefined}
     >
-      <OceanBackdrop />
+      {!isRepublica && <OceanBackdrop />}
 
       {!replayMode && !hasWinningColor && (presenceUnavailable || disconnectedColors.length > 0) && (
         <div className="game-connection-notice" role="status">
@@ -1834,29 +1868,23 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
         }}
         recentNodeId={recentNodeId}
         recentEdgeId={recentEdgeId}
+        republicaDice={isRepublica ? diceOverlay : null}
       />
 
-      <DiceRollOverlay
-        open={Boolean(diceStage?.open)}
-        rolling={Boolean(diceStage?.rolling)}
-        settling={Boolean(diceStage?.settling)}
-        dice={diceStage?.dice ?? null}
-        rollerName={diceStage?.rollerName ?? ""}
-        rollerColor={diceStage?.rollerColor ?? gs.current_color}
-      />
+      {!isRepublica && <DiceRollOverlay {...diceOverlay} />}
 
       {/* Floating Top HUD Container (Glassmorphism over sea) */}
       <div className="game-top-hud-container" ref={topHudRef}>
         <header className="game-top-hud">
           <div className="game-top-hud__left">
             <Link
-              to="/"
+              to={lobbyPath}
               className="game-top-hud__home-btn"
               title={t("Voltar ao Lobby", "Back to Lobby")}
             >
               ← Lobby
             </Link>
-            <h1 className="logo">Rule the Isle</h1>
+            <h1 className="logo">{isRepublica ? "Edição República" : "Rule the Isle"}</h1>
             {gs.room_code && (
               <Link
                 to={`/rooms/${gs.room_code}`}
@@ -2519,8 +2547,8 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
         <VictoryScreenOverlay
           gameState={gs}
           mySeatColor={mySeatColor}
-          stageId={gameId ?? null}
-          onReturnLobby={() => navigate("/")}
+          stageId={isRepublica ? null : gameId ?? null}
+          onReturnLobby={() => navigate(lobbyPath)}
         />
       )}
 
@@ -2642,7 +2670,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
               <button
                 type="button"
                 className="game-paused-overlay__btn game-paused-overlay__btn--secondary"
-                onClick={() => navigate("/")}
+                onClick={() => navigate(lobbyPath)}
               >
                 🏠 {t("Voltar ao Lobby", "Return to Lobby")}
               </button>

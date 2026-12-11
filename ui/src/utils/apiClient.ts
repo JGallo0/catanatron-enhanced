@@ -13,6 +13,7 @@ import type {
   BotSpeed,
   Color,
   DiceMode,
+  Edition,
   GameAction,
   GameMessage,
   GameMessageKind,
@@ -85,6 +86,7 @@ export type PlayerAccount = {
   display_name: string;
   auth_token: string;
   has_google?: boolean;
+  can_access_republica?: boolean;
   avatar_config?: Partial<AvatarConfig>;
   entitlements?: string[];
   stats?: AccountStats;
@@ -137,11 +139,13 @@ export async function getBackendHealth(): Promise<BackendHealth | null> {
   return null;
 }
 
-export type { BotDifficulty, BotSpeed, DiceMode };
+export type { BotDifficulty, BotSpeed, DiceMode, Edition };
+export type RankingScope = Edition | "republica-archive";
 export type MapTemplate = "BASE" | "MINI" | "TOURNAMENT";
 export type StateIndex = number | `${number}` | "latest";
 
 type CreateGameOptions = {
+  edition?: Edition;
   players: PlayerKey[];
   mapTemplate: MapTemplate;
   vpsToWin: number;
@@ -319,13 +323,17 @@ export async function loginWithGoogle(
   return response.data;
 }
 
-export async function fetchCurrentAccount(): Promise<PlayerAccount | null> {
+export async function fetchCurrentAccount(
+  { requireOnline = false }: { requireOnline?: boolean } = {}
+): Promise<PlayerAccount | null> {
   const saved = getSavedAccount();
   if (!saved?.auth_token) return null;
   if (saved.auth_token.startsWith("local_") || saved.auth_token.startsWith("acct_")) {
+    if (requireOnline) return null;
     const offline = localGetUserRankAndStats(saved.username);
     const hydrated: PlayerAccount = {
       ...saved,
+      can_access_republica: false,
       stats: offline.stats,
       leaderboard_rank: offline.leaderboard_rank,
     };
@@ -335,7 +343,9 @@ export async function fetchCurrentAccount(): Promise<PlayerAccount | null> {
   try {
     const response = await axios.get<PlayerAccount>(`${API_URL}/api/auth/me`, {
       headers: authHeaders(saved.auth_token),
+      ...(requireOnline ? { timeout: 6000 } : {}),
     });
+    if (getSavedAccount()?.auth_token !== saved.auth_token) return null;
     if (
       response.data &&
       typeof response.data === "object" &&
@@ -344,20 +354,24 @@ export async function fetchCurrentAccount(): Promise<PlayerAccount | null> {
       const merged: PlayerAccount = {
         ...saved,
         ...response.data,
+        can_access_republica: response.data.can_access_republica === true,
         auth_token: saved.auth_token,
       };
       saveAccount(merged);
       return merged;
     }
   } catch (err: any) {
+    if (getSavedAccount()?.auth_token !== saved.auth_token) return null;
     if (err?.response?.status === 401) {
       clearSavedAccount();
       return null;
     }
   }
+  if (requireOnline) return null;
   const offline = localGetUserRankAndStats(saved.username);
   const hydrated: PlayerAccount = {
     ...saved,
+    can_access_republica: false,
     stats: offline.stats,
     leaderboard_rank: offline.leaderboard_rank,
   };
@@ -421,18 +435,37 @@ export async function updateProfile(payload: {
   }
 }
 
-export async function listLeagues(): Promise<LeagueSummary[]> {
+function hasArchiveCutoff(cutoff: number | undefined): boolean {
+  return cutoff !== undefined && Number.isSafeInteger(cutoff) && cutoff > 0;
+}
+
+function rankingScopeParams(scope: RankingScope): Record<string, string> {
+  if (scope === "republica-archive") return { archive: "republica" };
+  return scope === "republica" ? { edition: scope } : {};
+}
+
+export async function listLeagues(scope: RankingScope = "ilha"): Promise<LeagueSummary[]> {
+  const isArchive = scope === "republica-archive";
   try {
-    const response = await axios.get<{ leagues: LeagueSummary[] }>(
+    const response = await axios.get<{ leagues: LeagueSummary[]; archive_cutoff?: number }>(
       `${API_URL}/api/leagues`,
-      { headers: authHeaders() }
+      {
+        ...(isArchive ? { params: rankingScopeParams(scope) } : {}),
+        headers: authHeaders(),
+      }
     );
-    if (response.data && Array.isArray(response.data.leagues)) {
+    if (
+      response.data &&
+      Array.isArray(response.data.leagues) &&
+      (!isArchive || hasArchiveCutoff(response.data.archive_cutoff))
+    ) {
       return response.data.leagues;
     }
-  } catch {
+  } catch (err) {
+    if (isArchive) throw err;
     // Offline or unauthenticated
   }
+  if (isArchive) throw new Error("Não foi possível consultar as ligas do arquivo.");
   return [];
 }
 
@@ -521,10 +554,12 @@ export async function removeLeagueMember(
 
 export async function getLeaderboard(
   season?: string,
-  leagueId?: string | null
+  leagueId?: string | null,
+  scope: RankingScope = "ilha"
 ): Promise<LeaderboardBundle & { is_offline_fallback: boolean }> {
+  const isArchive = scope === "republica-archive";
   try {
-    const params: Record<string, string> = {};
+    const params = rankingScopeParams(scope);
     if (season) params.season = season;
     if (leagueId) params.league_id = leagueId;
     const response = await axios.get<Partial<LeaderboardBundle>>(
@@ -535,7 +570,11 @@ export async function getLeaderboard(
       }
     );
     const data = response.data;
-    if (data && (Array.isArray(data.wins_humans) || Array.isArray(data.leaderboard))) {
+    if (
+      data &&
+      (Array.isArray(data.wins_humans) || Array.isArray(data.leaderboard)) &&
+      (!isArchive || hasArchiveCutoff(data.archive_cutoff))
+    ) {
       const winsHumans = Array.isArray(data.wins_humans)
         ? data.wins_humans
         : data.leaderboard || [];
@@ -545,6 +584,7 @@ export async function getLeaderboard(
         ? data.seasons
         : listLocalAvailableSeasons();
       return {
+        ...(isArchive ? { archive_cutoff: data.archive_cutoff } : {}),
         season: resolvedSeason,
         active_season: activeSeason,
         seasons,
@@ -559,10 +599,13 @@ export async function getLeaderboard(
       };
     }
   } catch (err: any) {
-    if (leagueId && isAuthoritativeHttpError(err)) {
+    if (scope !== "ilha" || (leagueId && isAuthoritativeHttpError(err))) {
       throw err;
     }
     // Offline fallback for global leaderboard
+  }
+  if (scope !== "ilha") {
+    throw new Error("Não foi possível carregar o ranking da República.");
   }
   const bundle = localGetLeaderboardBundle(season);
   return { ...bundle, league_id: null, league: null, is_offline_fallback: true };
@@ -571,28 +614,38 @@ export async function getLeaderboard(
 export async function getMatchHistory(
   username?: string,
   season?: string,
-  leagueId?: string | null
+  leagueId?: string | null,
+  scope: RankingScope = "ilha"
 ): Promise<{
   matches: MatchRecord[];
   is_offline_fallback: boolean;
 }> {
+  const isArchive = scope === "republica-archive";
   try {
-    const params: Record<string, string> = {};
+    const params = rankingScopeParams(scope);
     if (username) params.username = username;
     if (season) params.season = season;
     if (leagueId) params.league_id = leagueId;
-    const response = await axios.get<{ matches: MatchRecord[] }>(
+    if (isArchive) params.limit = "100";
+    const response = await axios.get<{ matches: MatchRecord[]; archive_cutoff?: number }>(
       `${API_URL}/api/matches`,
       { params, headers: authHeaders() }
     );
-    if (response.data && Array.isArray(response.data.matches)) {
+    if (
+      response.data &&
+      Array.isArray(response.data.matches) &&
+      (!isArchive || hasArchiveCutoff(response.data.archive_cutoff))
+    ) {
       return { matches: response.data.matches, is_offline_fallback: false };
     }
   } catch (err: any) {
-    if (leagueId && isAuthoritativeHttpError(err)) {
+    if (scope !== "ilha" || (leagueId && isAuthoritativeHttpError(err))) {
       throw err;
     }
     // Offline fallback
+  }
+  if (scope !== "ilha") {
+    throw new Error("Não foi possível carregar o histórico da República.");
   }
   return {
     matches: localGetMatchHistory(username, season),
@@ -756,6 +809,7 @@ export async function getPlayers(): Promise<PlayerEntry[]> {
 }
 
 export async function createGame({
+  edition = "ilha",
   players,
   mapTemplate,
   vpsToWin,
@@ -780,6 +834,7 @@ export async function createGame({
     const response = await axios.post(
       API_URL + "/api/games",
       {
+        ...(edition === "republica" ? { edition } : {}),
         players,
         map_template: mapTemplate,
         vps_to_win: vpsToWin,
@@ -798,8 +853,12 @@ export async function createGame({
     if (response.data && typeof response.data.game_id === "string") {
       return response.data.game_id;
     }
-  } catch {
+  } catch (err) {
+    if (edition === "republica") throw err;
     // Fallback to local engine if backend is unreachable
+  }
+  if (edition === "republica") {
+    throw new Error("Não foi possível criar a partida da República.");
   }
   return localCreateGame({
     players,
@@ -858,7 +917,8 @@ function isAuthoritativeHttpError(err: any): boolean {
 const lastOnlineRoomList = new Map<string, RoomState[]>();
 
 export async function listActiveRooms(
-  token?: string | null
+  token?: string | null,
+  edition: Edition = "ilha"
 ): Promise<RoomState[]> {
   const acct = getSavedAccount();
   const resolvedToken = token ?? acct?.auth_token ?? undefined;
@@ -868,7 +928,7 @@ export async function listActiveRooms(
     const response = await axios.get<{ rooms: RoomState[] }>(
       `${API_URL}/api/rooms`,
       {
-        params: resolvedToken ? { token: resolvedToken } : {},
+        params: edition === "republica" ? { edition } : resolvedToken ? { token: resolvedToken } : {},
         headers: {
           ...authHeaders(resolvedToken),
           ...(Object.keys(roomTokens).length > 0
@@ -878,6 +938,7 @@ export async function listActiveRooms(
       }
     );
     if (response.data && Array.isArray(response.data.rooms)) {
+      if (edition === "republica") return response.data.rooms;
       lastOnlineRoomList.set(identity, response.data.rooms);
       const localRooms = localListActiveRooms(resolvedToken);
       const remoteCodes = new Set(response.data.rooms.map((r) => r.room_code));
@@ -886,8 +947,12 @@ export async function listActiveRooms(
         ...localRooms.filter((r) => !remoteCodes.has(r.room_code)),
       ];
     }
-  } catch {
+  } catch (err) {
+    if (edition === "republica") throw err;
     // Fallback to local rooms
+  }
+  if (edition === "republica") {
+    throw new Error("Não foi possível carregar as salas da República.");
   }
   const localRooms = localListActiveRooms(resolvedToken);
   const localCodes = new Set(localRooms.map((room) => room.room_code));
@@ -900,6 +965,7 @@ export async function listActiveRooms(
 }
 
 export async function createRoom(options: {
+  edition?: Edition;
   hostName: string;
   players?: PlayerKey[];
   seats?: Array<{
@@ -926,6 +992,7 @@ export async function createRoom(options: {
     const response = await axios.post(
       `${API_URL}/api/rooms`,
       {
+        ...(options.edition === "republica" ? { edition: options.edition } : {}),
         host_name: options.hostName,
         ...(options.players ? { players: options.players } : {}),
         ...(options.seats ? { seats: options.seats } : {}),
@@ -952,9 +1019,12 @@ export async function createRoom(options: {
       return response.data;
     }
   } catch (err: any) {
-    if (isAuthoritativeHttpError(err)) {
+    if (options.edition === "republica" || isAuthoritativeHttpError(err)) {
       throw err;
     }
+  }
+  if (options.edition === "republica") {
+    throw new Error("Não foi possível criar a sala da República.");
   }
   return localCreateRoom({
     ...options,
@@ -1413,7 +1483,7 @@ export async function getState(
   }
   const response = await axios.get(
     `${API_URL}/api/games/${gameId}/states/${stateIndex}`,
-    { params }
+    { params, headers: authHeaders() }
   );
   if (
     stateIndex === "latest" &&
@@ -1604,7 +1674,8 @@ export async function getMctsAnalysis(
   }
   try {
     const response = await axios.get<MCTSSuccessBody | MCTSErrorBody>(
-      `${API_URL}/api/games/${gameId}/states/${stateIndex}/mcts-analysis`
+      `${API_URL}/api/games/${gameId}/states/${stateIndex}/mcts-analysis`,
+      { headers: authHeaders() }
     );
     if (
       response.data &&
@@ -1613,7 +1684,8 @@ export async function getMctsAnalysis(
     ) {
       return response.data;
     }
-  } catch {
+  } catch (err) {
+    if (isAuthoritativeHttpError(err)) throw err;
     // Fallback to local MCTS probability estimator
   }
   return localGetMctsAnalysis(gameId);
@@ -1630,7 +1702,7 @@ export async function getGameMessages(
   try {
     const response = await axios.get<{ messages: GameMessage[] }>(
       `${API_URL}/api/games/${gameId}/messages`,
-      { params: { after_id: afterId } }
+      { params: { after_id: afterId }, headers: authHeaders() }
     );
     if (response.data && Array.isArray(response.data.messages)) {
       return response.data.messages;

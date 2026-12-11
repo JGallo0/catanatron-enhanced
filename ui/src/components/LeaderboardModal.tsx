@@ -10,6 +10,7 @@ import {
   listLeagues,
   removeLeagueMember,
   renameLeague,
+  type Edition,
 } from "../utils/apiClient";
 import type {
   LeaderboardEntry,
@@ -44,16 +45,28 @@ function formatMatchDate(ts: number, language: string): string {
   }
 }
 
+function isArchiveUnavailable(error: unknown): boolean {
+  return (error as { response?: { status?: number } } | null)?.response?.status === 503;
+}
+
 export default function LeaderboardModal({
+  edition = "ilha",
   open,
   onClose,
   currentUsername,
 }: {
+  edition?: Edition;
   open: boolean;
   onClose: () => void;
   currentUsername?: string;
 }) {
   const { language, t } = useLanguage();
+  const isRepublica = edition === "republica";
+  const [showArchive, setShowArchive] = useState(false);
+  const isArchive = isRepublica && showArchive;
+  const [archiveCutoff, setArchiveCutoff] = useState<number | null>(null);
+  const [archiveLoading, setArchiveLoading] = useState(false);
+  const [archiveError, setArchiveError] = useState<"unavailable" | "failed" | null>(null);
   const colorMeta = getPlayerColorMeta(language);
   const [tab, setTab] = useState<LeaderboardTab>("wins_humans");
   const [awardFilter, setAwardFilter] = useState<AwardSubFilter>("all");
@@ -69,6 +82,7 @@ export default function LeaderboardModal({
   const [awardsRows, setAwardsRows] = useState<LeaderboardEntry[]>([]);
   const [matches, setMatches] = useState<MatchRecord[]>([]);
   const [offlineFallback, setOfflineFallback] = useState(false);
+  const [republicaLoadError, setRepublicaLoadError] = useState(false);
 
   // Leagues state
   const [leagues, setLeagues] = useState<LeagueSummary[]>([]);
@@ -90,9 +104,29 @@ export default function LeaderboardModal({
   const [copiedCode, setCopiedCode] = useState(false);
 
   const selectedLeague = useMemo(
-    () => leagues.find((lg) => lg.id === selectedLeagueId) ?? null,
-    [leagues, selectedLeagueId]
+    () => isRepublica && !isArchive
+      ? null
+      : leagues.find((lg) => lg.id === selectedLeagueId) ?? null,
+    [isRepublica, isArchive, leagues, selectedLeagueId]
   );
+
+  const changeRepublicaView = (archive: boolean) => {
+    if (archive === isArchive) return;
+    setShowArchive(archive);
+    setSelectedSeason(archive ? "all" : undefined);
+    setSeasons([]);
+    setSelectedLeagueId(null);
+    setLeagues([]);
+    setWinsHumans([]);
+    setWinsAll([]);
+    setPointsRows([]);
+    setAwardsRows([]);
+    setMatches([]);
+    setArchiveCutoff(null);
+    setArchiveLoading(archive);
+    setArchiveError(null);
+    setRepublicaLoadError(false);
+  };
 
   const refreshLeagues = async () => {
     if (typeof listLeagues !== "function") return;
@@ -109,9 +143,25 @@ export default function LeaderboardModal({
 
   useEffect(() => {
     if (!open) return;
+    let cancelled = false;
     setLeagueError("");
     setLeagueNotice("");
-    if (currentUsername) {
+    if (isArchive && currentUsername) {
+      listLeagues("republica-archive")
+        .then((items) => {
+          if (cancelled) return;
+          setLeagues(items);
+          setSelectedLeagueId((prev) =>
+            prev && !items.some((league) => league.id === prev) ? null : prev
+          );
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setLeagues([]);
+            setSelectedLeagueId(null);
+          }
+        });
+    } else if (!isRepublica && currentUsername) {
       void refreshLeagues();
       if (typeof listFriendsForLeagues === "function") {
         Promise.resolve(listFriendsForLeagues())
@@ -124,16 +174,34 @@ export default function LeaderboardModal({
       setLeagues([]);
       setSelectedLeagueId(null);
     }
-  }, [open, currentUsername]);
+    return () => { cancelled = true; };
+  }, [open, currentUsername, isRepublica, isArchive]);
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
     setOfflineFallback(false);
+    setRepublicaLoadError(false);
+    if (isArchive) {
+      setArchiveLoading(true);
+      setArchiveError(null);
+    }
+    if (isRepublica) {
+      setWinsHumans([]);
+      setWinsAll([]);
+      setPointsRows([]);
+      setAwardsRows([]);
+      setMatches([]);
+    }
 
-    const lbPromise = selectedLeagueId
-      ? getLeaderboard(selectedSeason, selectedLeagueId)
-      : getLeaderboard(selectedSeason);
+    const resultsScope = isArchive ? "republica-archive" : "republica";
+    const republicaSeason = isArchive ? selectedSeason || "all" : selectedSeason;
+    const archiveLeague = isArchive ? selectedLeagueId ?? undefined : undefined;
+    const lbPromise = isRepublica
+      ? getLeaderboard(republicaSeason, archiveLeague, resultsScope)
+      : selectedLeagueId
+        ? getLeaderboard(selectedSeason, selectedLeagueId)
+        : getLeaderboard(selectedSeason);
     lbPromise
       .then((res) => {
         if (cancelled) return;
@@ -144,6 +212,7 @@ export default function LeaderboardModal({
         setWinsAll(Array.isArray(res.wins_all) ? res.wins_all : humans);
         setPointsRows(Array.isArray(res.points) ? res.points : humans);
         setAwardsRows(Array.isArray(res.awards) ? res.awards : humans);
+        if (isArchive) setArchiveCutoff(res.archive_cutoff ?? null);
         if (Array.isArray(res.seasons) && res.seasons.length > 0) {
           setSeasons(res.seasons);
         }
@@ -157,12 +226,16 @@ export default function LeaderboardModal({
           setOfflineFallback(true);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled && isRepublica && !isArchive) setRepublicaLoadError(true);
+      });
 
     const historyUser = onlyMine && currentUsername ? currentUsername : undefined;
-    const histPromise = selectedLeagueId
-      ? getMatchHistory(historyUser, selectedSeason, selectedLeagueId)
-      : getMatchHistory(historyUser, selectedSeason);
+    const histPromise = isRepublica
+      ? getMatchHistory(historyUser, republicaSeason, archiveLeague, resultsScope)
+      : selectedLeagueId
+        ? getMatchHistory(historyUser, selectedSeason, selectedLeagueId)
+        : getMatchHistory(historyUser, selectedSeason);
     histPromise
       .then((res) => {
         if (cancelled) return;
@@ -171,12 +244,25 @@ export default function LeaderboardModal({
           setOfflineFallback(true);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled && isRepublica && !isArchive) setRepublicaLoadError(true);
+      });
+
+    if (isArchive) {
+      void Promise.allSettled([lbPromise, histPromise]).then((results) => {
+        if (cancelled) return;
+        const errors = results.flatMap((result) =>
+          result.status === "rejected" ? [result.reason] : []
+        );
+        setArchiveLoading(false);
+        setArchiveError(errors.some(isArchiveUnavailable) ? "unavailable" : errors.length ? "failed" : null);
+      });
+    }
 
     return () => {
       cancelled = true;
     };
-  }, [open, onlyMine, currentUsername, selectedSeason, selectedLeagueId]);
+  }, [open, onlyMine, currentUsername, selectedSeason, selectedLeagueId, isRepublica, isArchive]);
 
   const handleCreateLeague = async () => {
     const cleanName = newLeagueName.trim();
@@ -461,12 +547,56 @@ export default function LeaderboardModal({
       PaperProps={{ className: "catan-modal-paper leaderboard-modal-paper" }}
     >
       <DialogTitle className="catan-modal-title leaderboard-modal-header">
-        <span>🏆 {t("Ranking Global & Temporadas", "Global Ranking & Seasons")}</span>
+        <span>{isRepublica ? "Ranking da República" : `🏆 ${t("Ranking Global & Temporadas", "Global Ranking & Seasons")}`}</span>
         <Button size="small" onClick={onClose} className="leaderboard-close-btn">
           {t("Fechar", "Close")}
         </Button>
       </DialogTitle>
-      <DialogContent className="catan-modal-content">
+      <DialogContent className="catan-modal-content" aria-busy={isArchive && archiveLoading}>
+        {isRepublica && (
+          <div className="leaderboard-republica-views" role="group" aria-label="Resultados da República">
+            <button
+              type="button"
+              className={`leaderboard-season-pill${isArchive ? "" : " active"}`}
+              aria-pressed={!isArchive}
+              onClick={() => changeRepublicaView(false)}
+            >
+              Partidas novas
+            </button>
+            <button
+              type="button"
+              className={`leaderboard-season-pill${isArchive ? " active" : ""}`}
+              aria-pressed={isArchive}
+              onClick={() => changeRepublicaView(true)}
+            >
+              Arquivo da República
+            </button>
+          </div>
+        )}
+        {isArchive && (
+          <p className="leaderboard-archive-note" role="status">
+            {archiveLoading && archiveCutoff === null
+              ? "Carregando o Arquivo da República…"
+              : archiveCutoff === null
+                ? "Histórico compartilhado antes da separação. Somente para consulta."
+                : `Histórico compartilhado até ${new Intl.DateTimeFormat("pt-BR", {
+                    dateStyle: "short",
+                    timeZone: "America/Sao_Paulo",
+                  }).format(archiveCutoff * 1000)}. Somente para consulta.`}
+          </p>
+        )}
+        {isArchive && archiveError && (
+          <p className="leaderboard-league-alert is-error" role="alert">
+            {archiveError === "unavailable"
+              ? "O Arquivo da República ainda está em preparação."
+              : "Não foi possível consultar o Arquivo da República."}
+          </p>
+        )}
+        {isRepublica && republicaLoadError && (
+          <p className="leaderboard-league-alert is-error" role="alert">
+            Não foi possível consultar os resultados da República.
+          </p>
+        )}
         {offlineFallback && (
           <div className="leaderboard-offline-banner">
             ⚠️{" "}
@@ -478,7 +608,7 @@ export default function LeaderboardModal({
         )}
 
         {/* Scope Selector: General App Ranking vs User's Leagues */}
-        <div
+        {(!isRepublica || (isArchive && leagues.length > 0)) && (<div
           className="leaderboard-league-bar"
           role="group"
           aria-label={t("Seletor de Liga ou Ranking Geral", "League or Global Ranking Selector")}
@@ -522,7 +652,7 @@ export default function LeaderboardModal({
                 </button>
               );
             })}
-            {currentUsername && (
+            {!isRepublica && currentUsername && (
               <button
                 type="button"
                 className={`leaderboard-season-pill leaderboard-league-manage-btn ${
@@ -541,7 +671,7 @@ export default function LeaderboardModal({
               </button>
             )}
           </div>
-        </div>
+        </div>)}
 
         {leagueError && (
           <div className="leaderboard-league-alert is-error" role="alert">
@@ -554,7 +684,7 @@ export default function LeaderboardModal({
           </div>
         )}
 
-        {manageLeaguesOpen && currentUsername && (
+        {!isRepublica && manageLeaguesOpen && currentUsername && (
           <div
             className="leaderboard-league-manager"
             data-testid="leaderboard-league-manager"
@@ -657,7 +787,7 @@ export default function LeaderboardModal({
           </div>
         )}
 
-        {selectedLeague && (
+        {selectedLeague && !isArchive && (
           <div
             className="leaderboard-league-card"
             data-testid="leaderboard-selected-league-card"
@@ -803,7 +933,7 @@ export default function LeaderboardModal({
                     onClick={() => setSelectedSeason(season.id)}
                   >
                     <span>{label}</span>
-                    {season.is_active && (
+                    {season.is_active && !isArchive && (
                       <span className="leaderboard-season-live">
                         {t("Atual", "Active")}
                       </span>
@@ -815,8 +945,12 @@ export default function LeaderboardModal({
           </div>
         )}
 
-        <p className="leaderboard-scope-note">
-          {selectedLeague
+        {!isArchive && <p className="leaderboard-scope-note">
+          {isRepublica
+            ? tab === "history"
+              ? "Partidas da República na temporada selecionada."
+              : "O ranking reúne as partidas ranqueadas da República."
+            : selectedLeague
             ? tab === "history"
               ? t(
                   `ℹ️ Exibindo apenas partidas ranqueadas da ${selectedLeague.name} na temporada selecionada.`,
@@ -835,7 +969,7 @@ export default function LeaderboardModal({
                   "ℹ️ O Ranking Geral soma todas as partidas Multiplayer ranqueadas (de todas as ligas + salas abertas). Partidas amistosas não contam.",
                   "ℹ️ Global Ranking aggregates all ranked Multiplayer matches (across all leagues + open rooms). Friendly matches do not count."
                 )}
-        </p>
+        </p>}
 
         <Tabs
           value={tab}

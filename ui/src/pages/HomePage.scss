@@ -112,6 +112,62 @@
   text-shadow: 0 2px 8px rgba(0, 0, 0, 0.95);
 }
 
+.home-edition-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  margin-top: 10px;
+  padding: 0 12px;
+  color: #fef3c7;
+  background: rgba(9, 17, 32, 0.88);
+  border: 1px solid rgba(250, 204, 21, 0.55);
+  border-radius: 10px;
+  font-weight: 700;
+  text-decoration: none;
+
+  &:hover {
+    color: #fff;
+    border-color: #fde68a;
+  }
+
+  &:focus-visible {
+    outline: 2px solid #fde68a;
+    outline-offset: 3px;
+  }
+}
+
+.home-republica-gate {
+  align-items: center;
+  justify-content: center;
+  color: #fef3c7;
+
+  &__panel {
+    width: min(100%, 460px);
+    padding: 28px;
+    text-align: center;
+    background: rgba(9, 17, 32, 0.94);
+    border: 1px solid rgba(250, 204, 21, 0.38);
+    border-radius: 16px;
+  }
+
+  h1 {
+    font-family: "Cinzel", serif;
+  }
+
+  &__actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .home-edition-link {
+    margin-top: 0;
+  }
+}
+
 .home-identity-pill,
 .home-rank-pill {
   display: inline-flex;

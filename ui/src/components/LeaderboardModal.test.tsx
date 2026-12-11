@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -165,6 +165,96 @@ describe("LeaderboardModal", () => {
     });
   });
 
+  test("consulta somente o ranking e o histórico da República", async () => {
+    render(
+      <LeaderboardModal
+        open={true}
+        onClose={() => {}}
+        currentUsername="pedro"
+        edition="republica"
+      />
+    );
+
+    expect(await screen.findByText("Ranking da República")).toBeInTheDocument();
+    expect(getLeaderboard).toHaveBeenCalledWith(undefined, undefined, "republica");
+    expect(getMatchHistory).toHaveBeenCalledWith(undefined, undefined, undefined, "republica");
+    expect(listLeagues).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("leaderboard-league-bar")).not.toBeInTheDocument();
+  });
+
+  test("consulta o arquivo em todos os tempos e ignora respostas depois de voltar às partidas novas", async () => {
+    const user = userEvent.setup();
+    const ordinaryRanking = vi.mocked(getLeaderboard).getMockImplementation()!;
+    const archivedRanking = {
+      ...(await ordinaryRanking("all")),
+      archive_cutoff: Date.parse("2026-12-10T15:00:00Z") / 1000,
+      wins_humans: [{ ...PEDRO_ROW, username: "caio", display_name: "Caio do Arquivo" }],
+    };
+    let finishArchive: (() => void) | undefined;
+    vi.mocked(getLeaderboard).mockImplementation((season, league, scope) =>
+      scope === "republica-archive"
+        ? new Promise((resolve) => { finishArchive = () => resolve(archivedRanking); })
+        : ordinaryRanking(season, league, scope)
+    );
+    vi.mocked(listLeagues).mockResolvedValue([{
+      id: "liga-arquivada",
+      name: "Liga da Mesa Antiga",
+      invite_code: "LG-LEGADO",
+      created_by: "pedro",
+      created_at: 1790000000,
+      member_count: 2,
+      max_members: 4,
+      can_play: true,
+      is_owner: true,
+      matches_count: 5,
+      members: [],
+    }]);
+
+    render(
+      <LeaderboardModal open={true} onClose={() => {}} currentUsername="pedro" edition="republica" />
+    );
+
+    expect(await screen.findByText("Pedro")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Arquivo da República" }));
+    expect(getLeaderboard).toHaveBeenCalledWith("all", undefined, "republica-archive");
+    expect(getMatchHistory).toHaveBeenCalledWith(undefined, "all", undefined, "republica-archive");
+    expect(listLeagues).toHaveBeenCalledWith("republica-archive");
+    expect(screen.queryByText("Pedro")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Partidas novas" }));
+    await act(async () => { finishArchive?.(); });
+    expect(await screen.findByText("Pedro")).toBeInTheDocument();
+    expect(screen.queryByText("Caio do Arquivo")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Arquivo da República" }));
+    await act(async () => { finishArchive?.(); });
+    expect(await screen.findByText("Caio do Arquivo")).toBeInTheDocument();
+    expect(screen.getByText(/histórico compartilhado até 10\/12\/2026/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Liga da Mesa Antiga/ }));
+    expect(getLeaderboard).toHaveBeenCalledWith("all", "liga-arquivada", "republica-archive");
+    expect(getMatchHistory).toHaveBeenCalledWith(undefined, "all", "liga-arquivada", "republica-archive");
+    expect(screen.queryByTestId("leaderboard-manage-leagues-btn")).not.toBeInTheDocument();
+    expect(screen.queryByText("LG-LEGADO")).not.toBeInTheDocument();
+  });
+
+  test("explica quando o arquivo compartilhado ainda está em preparação", async () => {
+    const user = userEvent.setup();
+    const ordinaryRanking = vi.mocked(getLeaderboard).getMockImplementation()!;
+    vi.mocked(getLeaderboard).mockImplementation((season, league, scope) =>
+      scope === "republica-archive"
+        ? Promise.reject({ response: { status: 503 } })
+        : ordinaryRanking(season, league, scope)
+    );
+
+    render(<LeaderboardModal open={true} onClose={() => {}} edition="republica" />);
+    await user.click(screen.getByRole("button", { name: "Arquivo da República" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "O Arquivo da República ainda está em preparação."
+    );
+    expect(screen.queryByText("Pedro")).not.toBeInTheDocument();
+  });
+
   test("renders seasonal multi-rankings (humans, +AIs, points, titles) and match history with award badges", async () => {
     const user = userEvent.setup();
     render(
@@ -173,6 +263,7 @@ describe("LeaderboardModal", () => {
 
     // Tab 1: Vitórias (Humanos)
     expect(await screen.findByText("Pedro")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Arquivo da República" })).not.toBeInTheDocument();
     expect(screen.getAllByTestId("player-avatar").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("80%")).toBeInTheDocument();
     expect(screen.queryByText("Creitu")).not.toBeInTheDocument();

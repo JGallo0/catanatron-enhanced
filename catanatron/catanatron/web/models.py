@@ -37,6 +37,7 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
     inspect,
+    or_,
     text,
 )
 from sqlalchemy.exc import IntegrityError
@@ -44,6 +45,7 @@ from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import Session, deferred, undefer
 from flask_sqlalchemy import SQLAlchemy
 from flask import abort
+from catanatron.web.editions import ILHA, REPUBLICA, can_access_republica
 
 from catanatron.web.avatar_catalog import (
     AVATAR_CATALOG_ITEMS,
@@ -114,15 +116,17 @@ def infer_bot_difficulty_from_key(player_key: str | None) -> str:
 
 def prescan_requested_bot_names(
     entries: list[tuple[str, str | None]],
+    edition: str = ILHA,
 ) -> tuple[dict[int, str], set[str]]:
     """Reserve explicit valid official bot names first so fallback draws never collide."""
     chosen: dict[int, str] = {}
     used: set[str] = set()
+    official_names = official_bot_names(edition)
     for idx, (player_key, requested_name) in enumerate(entries):
         if str(player_key).split(":")[0].strip().upper() == "HUMAN":
             continue
         clean = str(requested_name or "").strip()
-        if clean in OFFICIAL_BOT_NAMES and clean not in used:
+        if clean in official_names and clean not in used:
             chosen[idx] = clean
             used.add(clean)
     return chosen, used
@@ -191,17 +195,52 @@ BOT_AVATAR_BY_NAME: dict[str, dict[str, str]] = {
 }
 
 
+REPUBLICA_BOT_NAMES = (
+    "Creitu", "Felire", "Guire", "Jaó", "Angeleri", "Alefs Man", "Cassão", "Trança",
+)
+REPUBLICA_BOT_AVATARS = {
+    **{name: BOT_AVATAR_BY_NAME[name] for name in ("Creitu", "Felire", "Jaó", "Angeleri")},
+    "Guire": BOT_AVATAR_BY_NAME["Guiri"],
+    "Alefs Man": {
+        "skin": "warm", "eyes": "cheerful", "hair": "curly", "hairColor": "black",
+        "beard": "goatee", "hat": "bandana", "outfit": "settler",
+        "outfitColor": "royal", "background": "sunset", "frame": "bronze",
+    },
+    "Cassão": {
+        "skin": "fair", "eyes": "wise", "hair": "short", "hairColor": "brown",
+        "beard": "full", "hat": "captain", "outfit": "armor",
+        "outfitColor": "emerald", "background": "forest", "frame": "silver",
+    },
+    "Trança": {
+        "skin": "tan", "eyes": "calm", "hair": "braids", "hairColor": "black",
+        "beard": "mustache", "hat": "explorer", "outfit": "merchant",
+        "outfitColor": "amber", "background": "ocean", "frame": "bronze",
+    },
+}
+
+
+def official_bot_names(edition: str) -> tuple[str, ...]:
+    return REPUBLICA_BOT_NAMES if edition == REPUBLICA else OFFICIAL_BOT_NAMES
+
+
+def bot_avatars(edition: str) -> dict[str, dict[str, str]]:
+    return REPUBLICA_BOT_AVATARS if edition == REPUBLICA else BOT_AVATAR_BY_NAME
+
+
 def pick_bot_names(
-    count: int, exclude: set[str] | list[str] | tuple[str, ...] | None = None
+    count: int,
+    exclude: set[str] | list[str] | tuple[str, ...] | None = None,
+    edition: str = ILHA,
 ) -> list[str]:
     """Return unique official AI bot names without color labels."""
     used = {name for name in (exclude or ()) if isinstance(name, str)}
-    available = [name for name in OFFICIAL_BOT_NAMES if name not in used]
+    official_names = official_bot_names(edition)
+    available = [name for name in official_names if name not in used]
     random.shuffle(available)
     chosen: list[str] = []
     while len(chosen) < count:
         if not available:
-            fallback = list(OFFICIAL_BOT_NAMES)
+            fallback = list(official_names)
             random.shuffle(fallback)
             available.extend(fallback)
         pick = available.pop(0)
@@ -231,6 +270,7 @@ class StoredGame(Base):
     __tablename__ = "games"
 
     uuid = Column(String(64), primary_key=True)
+    edition = Column(String(16), nullable=False, server_default=ILHA)
     schema_version = Column(Integer, nullable=False)
     player_specs = Column(String, nullable=False)
     base_index = Column(Integer, nullable=False)
@@ -272,6 +312,7 @@ class StoredRoom(Base):
     __tablename__ = "rooms"
 
     room_code = Column(String(16), primary_key=True)
+    edition = Column(String(16), nullable=False, server_default=ILHA)
     host_token = Column(String(64), nullable=False)
     status = Column(String(24), nullable=False, default="WAITING")
     config_json = Column(String, nullable=False)
@@ -378,6 +419,7 @@ class StoredMatch(Base):
     __tablename__ = "matches"
 
     game_id = Column(String(64), primary_key=True)
+    edition = Column(String(16), nullable=False, server_default=ILHA)
     room_code = Column(String(16), index=True, nullable=True)
     league_id = Column(String(36), index=True, nullable=True)
     is_ranked = Column(Boolean, nullable=False, default=True)
@@ -1094,7 +1136,8 @@ def get_disconnected_human_seats(
 
 
 def upsert_game_state(
-    game: Game, session_param=None, seat_metadata_by_color: dict | None = None
+    game: Game, session_param=None, seat_metadata_by_color: dict | None = None,
+    edition: str = ILHA,
 ):
     """Save a game: create its row the first time, then append what is new."""
     session = session_param or db.session
@@ -1105,6 +1148,7 @@ def upsert_game_state(
     if stored is None:
         stored = StoredGame(
             uuid=game.id,
+            edition=edition,
             schema_version=SCHEMA_VERSION,
             player_specs=json.dumps(
                 [REGISTRY.spec_of(player) for player in game.state.players]
@@ -1250,6 +1294,9 @@ def serialize_room(
     auth_user: StoredUser | None = None,
     caller_tokens: list[str] | tuple[str, ...] | set[str] | None = None,
 ) -> dict:
+    edition = room.edition
+    official_names = official_bot_names(edition)
+    edition_avatars = bot_avatars(edition)
     raw_config = json.loads(room.config_json)
     config = {k: v for k, v in raw_config.items() if k != "host_username"}
     if config.get("dice_mode") not in VALID_DICE_MODES:
@@ -1286,7 +1333,7 @@ def serialize_room(
         s.get("player_name")
         for s in seats
         if s.get("player_key") != "HUMAN"
-        and s.get("player_name") in OFFICIAL_BOT_NAMES
+        and s.get("player_name") in official_names
     }
     for seat in seats:
         is_bot = seat["player_key"] != "HUMAN"
@@ -1315,13 +1362,13 @@ def serialize_room(
 
         if is_bot:
             raw_name = seat.get("player_name")
-            if raw_name in OFFICIAL_BOT_NAMES:
+            if raw_name in official_names:
                 resolved_name = raw_name
             else:
-                resolved_name = pick_bot_names(1, exclude=used_bot_names)[0]
+                resolved_name = pick_bot_names(1, exclude=used_bot_names, edition=edition)[0]
                 used_bot_names.add(resolved_name)
             seat_avatar = sanitize_avatar_config(seat.get("avatar_config")) or dict(
-                BOT_AVATAR_BY_NAME.get(resolved_name) or {}
+                edition_avatars.get(resolved_name) or {}
             )
         elif seat_kind == "USER" and uname:
             resolved_name = seat["player_name"]
@@ -1370,6 +1417,7 @@ def serialize_room(
         public_seats.append(seat_payload)
 
     room_payload = {
+        "edition": edition,
         "room_code": room.room_code,
         "status": room.status,
         "game_id": room.game_id,
@@ -1408,6 +1456,16 @@ def ensure_schema_columns(engine) -> None:
     inspector = inspect(engine)
     tables = set(inspector.get_table_names())
     alter_statements: list[str] = []
+
+    if_not_exists = "IF NOT EXISTS " if engine.dialect.name == "postgresql" else ""
+    for table in ("games", "rooms", "matches"):
+        if table in tables and not any(
+            col["name"] == "edition" for col in inspector.get_columns(table)
+        ):
+            alter_statements.append(
+                f"ALTER TABLE {table} ADD COLUMN {if_not_exists}"
+                "edition VARCHAR(16) NOT NULL DEFAULT 'ilha'"
+            )
 
     if "users" in tables:
         user_cols = {col["name"] for col in inspector.get_columns("users")}
@@ -1530,6 +1588,7 @@ def _backfill_founders_league(conn) -> bool:
                 "JOIN matches m ON m.game_id = mp.game_id "
                 "JOIN users u ON u.username = mp.username "
                 "WHERE m.mode = 'MULTIPLAYER' "
+                "  AND m.edition = 'ilha' "
                 "  AND mp.seat_kind = 'USER' "
                 "  AND mp.username IS NOT NULL "
                 "  AND (m.is_ranked IS NULL OR m.is_ranked = TRUE) "
@@ -1578,7 +1637,7 @@ def _backfill_founders_league(conn) -> bool:
         conn.execute(
             text(
                 "UPDATE matches SET league_id = :lid, is_ranked = TRUE "
-                "WHERE mode = 'MULTIPLAYER' AND league_id IS NULL "
+                "WHERE mode = 'MULTIPLAYER' AND league_id IS NULL AND edition = 'ilha' "
                 "  AND (is_ranked IS NULL OR is_ranked = TRUE)"
             ),
             {"lid": FOUNDERS_LEAGUE_ID},
@@ -2090,6 +2149,7 @@ def serialize_user(user: StoredUser, stats: dict | None = None) -> dict:
         "username": user.username,
         "display_name": user.display_name,
         "has_google": bool(user.google_sub),
+        "can_access_republica": can_access_republica(user),
         "avatar_config": sanitize_avatar_config(avatar_cfg),
         "entitlements": get_user_entitlements(user.username),
     }
@@ -2231,7 +2291,7 @@ def login_with_google_claims(
 
     user = session.query(StoredUser).filter_by(google_sub=google_sub).first()
     if user is not None:
-        if email and not user.email:
+        if user.email != email:
             user.email = email
             session.commit()
         sess = create_user_session(user.username, session)
@@ -2273,6 +2333,7 @@ def build_seat_metadata_for_game(
     host_avatar_config: dict | None = None,
     seat_names: list | dict | None = None,
     host_seat_index: int | None = None,
+    edition: str = ILHA,
 ) -> dict[str, dict]:
     """Seat metadata keyed by color.
 
@@ -2305,14 +2366,18 @@ def build_seat_metadata_for_game(
         [
             (key, _requested_name_for(idx, SEAT_COLORS[idx]))
             for idx, key in enumerate(parsed_keys)
-        ]
+        ],
+        edition=edition,
     )
     remaining_bots = sum(
         1
         for idx, k in enumerate(parsed_keys)
         if k != "HUMAN" and idx not in explicit_bots
     )
-    bot_names_iter = iter(pick_bot_names(remaining_bots, exclude=used_bot_names))
+    bot_names_iter = iter(
+        pick_bot_names(remaining_bots, exclude=used_bot_names, edition=edition)
+    )
+    edition_avatars = bot_avatars(edition)
 
     resolved_host_idx: int | None = None
     if (
@@ -2382,7 +2447,7 @@ def build_seat_metadata_for_game(
                 "username": None,
                 "player_key": key,
                 "display_name": bot_name,
-                "avatar_config": dict(BOT_AVATAR_BY_NAME.get(bot_name) or {}),
+                "avatar_config": dict(edition_avatars.get(bot_name) or {}),
             }
     return by_color
 
@@ -2414,6 +2479,10 @@ def record_completed_match(game: Game, session_param=None) -> StoredMatch | None
 
     stored_game = session.get(StoredGame, game.id)
     room = get_room_by_game_id(game.id)
+    edition = stored_game.edition if stored_game is not None else (
+        room.edition if room is not None else ILHA
+    )
+    official_names = official_bot_names(edition)
 
     seat_meta: dict[str, dict] = {}
     if stored_game and stored_game.seat_metadata_json:
@@ -2446,7 +2515,7 @@ def record_completed_match(game: Game, session_param=None) -> StoredMatch | None
         for meta in seat_meta.values()
         if meta.get("seat_kind") == "BOT"
         and not meta.get("taken_over_by_bot")
-        and meta.get("display_name") in OFFICIAL_BOT_NAMES
+        and meta.get("display_name") in official_names
     }
     winner_name = COLOR_LABELS_PT.get(win_color_str, win_color_str)
     winner_username: str | None = None
@@ -2486,10 +2555,10 @@ def record_completed_match(game: Game, session_param=None) -> StoredMatch | None
 
         if is_bot_seat:
             candidate_name = meta.get("display_name")
-            if candidate_name in OFFICIAL_BOT_NAMES:
+            if candidate_name in official_names:
                 dname = candidate_name
             else:
-                dname = pick_bot_names(1, exclude=used_bot_names)[0]
+                dname = pick_bot_names(1, exclude=used_bot_names, edition=edition)[0]
                 used_bot_names.add(dname)
         elif is_taken_over:
             orig_label = str(
@@ -2558,6 +2627,7 @@ def record_completed_match(game: Game, session_param=None) -> StoredMatch | None
 
     match_row = StoredMatch(
         game_id=game.id,
+        edition=edition,
         room_code=room.room_code if room is not None else None,
         league_id=room_league_id,
         is_ranked=not room_is_friendly,
@@ -2591,6 +2661,7 @@ def get_user_stats(username: str) -> dict:
         .filter(
             StoredMatchParticipant.username == username,
             StoredMatchParticipant.seat_kind == "USER",
+            StoredMatch.edition == ILHA,
             StoredMatch.is_ranked.is_(True),
         )
         .all()
@@ -2813,6 +2884,7 @@ def serialize_league(
             db.session.query(StoredMatch)
             .filter(
                 StoredMatch.league_id == league.id,
+                StoredMatch.edition == ILHA,
                 StoredMatch.mode == "MULTIPLAYER",
                 StoredMatch.is_ranked.is_(True),
             )
@@ -2840,7 +2912,7 @@ def serialize_league(
     }
 
 
-def list_user_leagues(username: str) -> list[dict]:
+def list_user_leagues(username: str, archive_cutoff: int | None = None) -> list[dict]:
     clean = _normalize_username(username)
     if not clean:
         return []
@@ -2850,31 +2922,29 @@ def list_user_leagues(username: str) -> list[dict]:
     if not my_memberships:
         return []
     league_ids = [m.league_id for m in my_memberships]
-    leagues = (
-        db.session.query(StoredLeague)
-        .filter(StoredLeague.id.in_(league_ids))
-        .order_by(StoredLeague.created_at.asc(), StoredLeague.name.asc())
-        .all()
+    league_query = db.session.query(StoredLeague).filter(StoredLeague.id.in_(league_ids))
+    match_query = db.session.query(StoredMatch.league_id).filter(
+        StoredMatch.league_id.in_(league_ids),
+        StoredMatch.edition == ILHA,
+        StoredMatch.mode == "MULTIPLAYER",
+        StoredMatch.is_ranked.is_(True),
     )
-    all_members = (
-        db.session.query(StoredLeagueMember)
-        .filter(StoredLeagueMember.league_id.in_(league_ids))
-        .all()
+    if archive_cutoff is not None:
+        league_query = league_query.filter(StoredLeague.created_at <= archive_cutoff)
+        match_query = match_query.filter(StoredMatch.finished_at <= archive_cutoff)
+    leagues = league_query.order_by(StoredLeague.created_at.asc(), StoredLeague.name.asc()).all()
+    member_query = db.session.query(StoredLeagueMember).filter(
+        StoredLeagueMember.league_id.in_(league_ids)
     )
+    if archive_cutoff is not None:
+        member_query = member_query.filter(StoredLeagueMember.joined_at <= archive_cutoff)
+    all_members = member_query.all()
     members_by_lid: dict[str, list[StoredLeagueMember]] = {}
     for m in all_members:
         members_by_lid.setdefault(m.league_id, []).append(m)
 
     counts_by_lid: dict[str, int] = {}
-    for row in (
-        db.session.query(StoredMatch.league_id)
-        .filter(
-            StoredMatch.league_id.in_(league_ids),
-            StoredMatch.mode == "MULTIPLAYER",
-            StoredMatch.is_ranked.is_(True),
-        )
-        .all()
-    ):
+    for row in match_query.all():
         if row[0]:
             counts_by_lid[row[0]] = counts_by_lid.get(row[0], 0) + 1
 
@@ -3172,6 +3242,8 @@ def get_leaderboard_bundle(
     now: int | None = None,
     league_id: str | None = None,
     viewer_username: str | None = None,
+    edition: str = ILHA,
+    archive_cutoff: int | None = None,
 ) -> dict:
     """Compute ranked Multiplayer leaderboards for the selected season.
     - When ``league_id`` is None: General App Ranking (aggregates ALL ranked Multiplayer
@@ -3185,18 +3257,25 @@ def get_leaderboard_bundle(
         league_obj = db.session.get(StoredLeague, clean_lid)
         if league_obj is None:
             abort(404, description="Liga não encontrada.")
-        league_member_rows = (
-            db.session.query(StoredLeagueMember)
-            .filter_by(league_id=league_obj.id)
-            .all()
+        league_member_query = db.session.query(StoredLeagueMember).filter_by(
+            league_id=league_obj.id
         )
+        if archive_cutoff is not None:
+            league_member_query = league_member_query.filter(
+                StoredLeagueMember.joined_at <= archive_cutoff
+            )
+        league_member_rows = league_member_query.all()
 
     match_query = db.session.query(StoredMatch).filter(
+        StoredMatch.edition == edition,
         StoredMatch.mode == "MULTIPLAYER",
         StoredMatch.is_ranked.is_(True),
     )
     if league_obj is not None:
         match_query = match_query.filter(StoredMatch.league_id == league_obj.id)
+    if archive_cutoff is not None:
+        match_query = match_query.filter(StoredMatch.finished_at <= archive_cutoff)
+        now = archive_cutoff
 
     all_mp_matches = match_query.all()
     match_timestamps = [m.finished_at for m in all_mp_matches]
@@ -3221,7 +3300,9 @@ def get_leaderboard_bundle(
 
     human_counts: dict[str, dict[str, int]] = {}
     bot_counts: dict[str, dict[str, int]] = {}
-    official_bot_set = set(OFFICIAL_BOT_NAMES)
+    bot_edition = REPUBLICA if archive_cutoff is not None else edition
+    official_names = official_bot_names(bot_edition)
+    official_bot_set = set(official_names)
 
     for p in participants:
         if p.seat_kind == "USER" and p.username:
@@ -3252,7 +3333,12 @@ def get_leaderboard_bundle(
             else []
         )
     else:
-        users = db.session.query(StoredUser).all()
+        user_query = db.session.query(StoredUser)
+        if archive_cutoff is not None:
+            user_query = user_query.filter(
+                or_(StoredUser.created_at <= archive_cutoff, StoredUser.username.in_(human_counts))
+            )
+        users = user_query.all()
 
     human_rows: list[dict] = []
     for u in users:
@@ -3273,7 +3359,8 @@ def get_leaderboard_bundle(
         )
 
     bot_rows: list[dict] = []
-    for bot_name in OFFICIAL_BOT_NAMES:
+    edition_avatars = bot_avatars(bot_edition)
+    for bot_name in official_names:
         stats = bot_counts.get(bot_name)
         if not stats or stats["games"] <= 0:
             continue
@@ -3283,7 +3370,7 @@ def get_leaderboard_bundle(
                 username=None,
                 display_name=bot_name,
                 is_bot=True,
-                avatar_config=dict(BOT_AVATAR_BY_NAME.get(bot_name) or {}),
+                avatar_config=dict(edition_avatars.get(bot_name) or {}),
                 stats=stats,
             )
         )
@@ -3327,6 +3414,8 @@ def get_leaderboard_bundle(
     awards = _assign_ranks(awards_sorted)[:limit]
 
     return {
+        "edition": edition,
+        **({"archive_cutoff": archive_cutoff} if archive_cutoff is not None else {}),
         "season": resolved_season,
         "active_season": get_active_season_id(now=now),
         "seasons": seasons,
@@ -3372,8 +3461,12 @@ def get_match_history(
     limit: int = 30,
     season_id: str | None = None,
     league_id: str | None = None,
+    edition: str = ILHA,
+    archive_cutoff: int | None = None,
 ) -> list[dict]:
-    query = db.session.query(StoredMatch)
+    query = db.session.query(StoredMatch).filter(StoredMatch.edition == edition)
+    if archive_cutoff is not None:
+        query = query.filter(StoredMatch.finished_at <= archive_cutoff)
     clean_lid = str(league_id or "").strip() or None
     if clean_lid:
         query = query.filter(
@@ -3381,7 +3474,7 @@ def get_match_history(
             StoredMatch.is_ranked.is_(True),
         )
     if season_id and season_id.strip().lower() != "all":
-        _, starts_at, ends_at, _ = resolve_season_bounds(season_id)
+        _, starts_at, ends_at, _ = resolve_season_bounds(season_id, now=archive_cutoff)
         if starts_at is not None:
             query = query.filter(StoredMatch.finished_at >= starts_at)
         if ends_at is not None:
@@ -3441,6 +3534,7 @@ def get_match_history(
         result.append(
             {
                 "game_id": m.game_id,
+                "edition": m.edition,
                 "room_code": m.room_code,
                 "league_id": m.league_id,
                 "league_name": league_names.get(m.league_id) if m.league_id else None,
@@ -3477,9 +3571,12 @@ def create_room(
     bot_speed: str = "normal",
     league_id: str | None = None,
     is_friendly: bool = False,
+    edition: str = ILHA,
 ) -> tuple[StoredRoom, str]:
     session = db.session
     clean_league_id = str(league_id or "").strip() or None
+    if edition == REPUBLICA and clean_league_id:
+        abort(400, description="Uma sala da República não pode ser vinculada a uma liga da Ilha.")
     resolved_friendly = bool(is_friendly)
     league_obj: StoredLeague | None = None
     league_member_count = 0
@@ -3595,14 +3692,18 @@ def create_room(
                 human_indices.remove(idx)
 
     explicit_bots, used_bot_names = prescan_requested_bot_names(
-        [(sp["player_key"], sp.get("player_name")) for sp in initial_specs]
+        [(sp["player_key"], sp.get("player_name")) for sp in initial_specs],
+        edition=edition,
     )
     remaining_bots = sum(
         1
         for idx, sp in enumerate(initial_specs)
         if sp["player_key"] != "HUMAN" and idx not in explicit_bots
     )
-    bot_names_iter = iter(pick_bot_names(remaining_bots, exclude=used_bot_names))
+    bot_names_iter = iter(
+        pick_bot_names(remaining_bots, exclude=used_bot_names, edition=edition)
+    )
+    edition_avatars = bot_avatars(edition)
 
     safe_guest_avatar = (
         {} if host_username else filter_unlocked_avatar_config(host_avatar_config, wins=0)
@@ -3648,7 +3749,7 @@ def create_room(
                     "seat_token": None,
                     "seat_kind": "BOT",
                     "username": None,
-                    "avatar_config": dict(BOT_AVATAR_BY_NAME.get(bot_name) or {}),
+                    "avatar_config": dict(edition_avatars.get(bot_name) or {}),
                 }
             )
 
@@ -3675,6 +3776,7 @@ def create_room(
 
     room = StoredRoom(
         room_code=room_code,
+        edition=edition,
         host_token=resolved_host_token,
         status="WAITING",
         config_json=json.dumps(config),
@@ -3766,10 +3868,13 @@ def list_active_rooms(
     limit: int = 20,
     auth_user: StoredUser | None = None,
     caller_tokens_by_room: dict[str, str] | None = None,
+    edition: str = ILHA,
 ) -> list[dict]:
     session = db.session
     active_candidates = (
-        session.query(StoredRoom).filter(StoredRoom.status != "CLOSED").all()
+        session.query(StoredRoom).filter(
+            StoredRoom.status != "CLOSED", StoredRoom.edition == edition
+        ).all()
     )
 
     game_ids = [r.game_id for r in active_candidates if r.game_id]

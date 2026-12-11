@@ -1,7 +1,7 @@
 import importlib.util
 import os
 import tempfile
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
 
 from flask import Flask
 from flask_cors import CORS
@@ -88,6 +88,24 @@ def _resolve_database_url(default_sqlite: str) -> str:
         if candidate:
             raw = candidate
             break
+    isolated_url = _strip_quotes((os.environ.get("ILHA_DATABASE_URL") or "").strip())
+    private_production = os.environ.get("VERCEL_ENV") == "production" and any(
+        (os.environ.get(key) or "").strip()
+        for key in ("REPUBLICA_ALLOWED_EMAILS", "REPUBLICA_ARCHIVE_CUTOFF")
+    )
+    if private_production and not isolated_url:
+        raise RuntimeError("Configure ILHA_DATABASE_URL com a cópia antes de ativar a República.")
+    if isolated_url:
+        isolated = urlparse(isolated_url)
+        original = urlparse(raw)
+        valid_schemes = ("postgres", "postgresql", "postgresql+psycopg", "postgresql+psycopg2")
+        if isolated.scheme not in valid_schemes or not isolated.hostname or not isolated.path.strip("/"):
+            raise RuntimeError("ILHA_DATABASE_URL precisa identificar um banco PostgreSQL.")
+        original_host = (original.hostname or "").replace("-pooler.", ".", 1)
+        isolated_host = isolated.hostname.replace("-pooler.", ".", 1)
+        if original_host == isolated_host and unquote(original.path) == unquote(isolated.path):
+            raise RuntimeError("ILHA_DATABASE_URL ainda aponta para o banco original.")
+        raw = isolated_url
     if not raw:
         return default_sqlite
     if raw.startswith("postgres://"):

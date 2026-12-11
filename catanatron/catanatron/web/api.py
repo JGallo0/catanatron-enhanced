@@ -9,16 +9,15 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from flask import Response, Blueprint, current_app, jsonify, abort, request
+from flask import Response, Blueprint, current_app, g, jsonify, abort, request
 from werkzeug.exceptions import HTTPException
 
 from catanatron.web.avatar_catalog import AVATAR_CATALOG_ITEMS
+from catanatron.web.editions import ILHA, REPUBLICA, parse_edition, require_edition_access
 from catanatron.web.models import (
-    BOT_AVATAR_BY_NAME,
     BOT_DIFFICULTY_TO_KEY,
     COLOR_LABELS_PT,
     LEGACY_OPEN_SEAT_NAMES,
-    OFFICIAL_BOT_NAMES,
     OPEN_SEAT_NAME,
     RESUME_PRESENCE_TTL_SECONDS,
     SEAT_COLORS,
@@ -30,6 +29,7 @@ from catanatron.web.models import (
     add_league_member,
     authenticate_user,
     authorize_seat_caller,
+    bot_avatars,
     build_seat_metadata_for_game,
     clear_resume_presence,
     close_room,
@@ -61,6 +61,7 @@ from catanatron.web.models import (
     get_disconnected_human_seats,
     normalize_bot_difficulty,
     normalize_bot_speed,
+    official_bot_names,
     pause_game,
     pick_bot_names,
     prescan_requested_bot_names,
@@ -132,6 +133,10 @@ def _enrich_view_with_seats(game: Game, view: dict) -> dict:
     try:
         seat_meta: dict[str, dict] = {}
         stored_game = db.session.get(StoredGame, game.id)
+        edition = stored_game.edition if stored_game is not None else ILHA
+        view["edition"] = edition
+        official_names = official_bot_names(edition)
+        edition_avatars = bot_avatars(edition)
         if stored_game is not None:
             seat_meta = load_game_seat_metadata(stored_game)
 
@@ -171,7 +176,7 @@ def _enrich_view_with_seats(game: Game, view: dict) -> dict:
                 for meta in seat_meta.values()
                 if meta.get("seat_kind") == "BOT"
                 and not meta.get("taken_over_by_bot")
-                and meta.get("display_name") in OFFICIAL_BOT_NAMES
+                and meta.get("display_name") in official_names
             }
             for color, meta in seat_meta.items():
                 seat_kind = meta.get("seat_kind") or "GUEST"
@@ -203,14 +208,16 @@ def _enrich_view_with_seats(game: Game, view: dict) -> dict:
                     uname = None
                 elif seat_kind == "BOT":
                     raw_bot_name = meta.get("display_name")
-                    if raw_bot_name in OFFICIAL_BOT_NAMES:
+                    if raw_bot_name in official_names:
                         bot_name = raw_bot_name
                     else:
-                        bot_name = pick_bot_names(1, exclude=used_bot_names)[0]
+                        bot_name = pick_bot_names(
+                            1, exclude=used_bot_names, edition=edition
+                        )[0]
                         used_bot_names.add(bot_name)
                     seat_names[color] = bot_name
                     seat_avatar = sanitize_avatar_config(meta.get("avatar_config")) or dict(
-                        BOT_AVATAR_BY_NAME.get(bot_name) or {}
+                        edition_avatars.get(bot_name) or {}
                     )
                 elif seat_kind == "USER" and uname:
                     seat_names[color] = meta.get("display_name") or COLOR_LABELS_PT.get(
@@ -282,6 +289,7 @@ def post_game_endpoint():
     ):
         abort(400, description="Missing or invalid JSON body: 'players' key required")
 
+    edition = _authorized_requested_edition(request.json.get("edition"))
     player_keys = request.json["players"]
     if not isinstance(player_keys, list) or not 2 <= len(player_keys) <= 4:
         abort(400, description="'players' must be a list with 2 to 4 entries")
@@ -353,9 +361,10 @@ def post_game_endpoint():
         host_avatar_config=host_avatar if isinstance(host_avatar, dict) else None,
         seat_names=seat_names,
         host_seat_index=host_seat_index,
+        edition=edition,
     )
-    upsert_game_state(game, seat_metadata_by_color=seat_meta)
-    return jsonify({"game_id": game.id})
+    upsert_game_state(game, seat_metadata_by_color=seat_meta, edition=edition)
+    return jsonify({"game_id": game.id, "edition": edition})
 
 
 # ===== Player Accounts & Online Rooms =====
@@ -370,6 +379,69 @@ def _extract_auth_token() -> str | None:
         body = {}
     tok = body.get("auth_token") or body.get("token") or request.args.get("token")
     return str(tok).strip() if tok else None
+
+
+def _private_edition_viewer():
+    auth_header = request.headers.get("Authorization", "")
+    scheme, _, token = auth_header.partition(" ")
+    return resolve_user_from_token(token.strip()) if scheme.lower() == "bearer" else None
+
+
+def _authorized_requested_edition(value: object) -> str:
+    edition = parse_edition(value)
+    if edition == REPUBLICA:
+        g.republica_request = True
+        require_edition_access(edition, _private_edition_viewer())
+    return edition
+
+
+def _authorized_results_scope() -> tuple[str, int | None]:
+    archive = request.args.get("archive")
+    edition = request.args.get("edition")
+    if archive is None:
+        return _authorized_requested_edition(edition), None
+    if archive != REPUBLICA or edition is not None:
+        abort(400, description="Escopo de arquivo inválido.")
+    _authorized_requested_edition(REPUBLICA)
+    try:
+        cutoff = int(os.environ.get("REPUBLICA_ARCHIVE_CUTOFF", ""))
+    except ValueError:
+        cutoff = 0
+    if not 0 < cutoff <= int(time.time()):
+        abort(503, description="O Arquivo da República ainda não está disponível.")
+    return ILHA, cutoff
+
+
+def _require_results_league(league_id: str, username: str, cutoff: int | None) -> None:
+    league = get_league_for_member(league_id, username)
+    if cutoff is not None and int(league.created_at or 0) > cutoff:
+        abort(404, description="Liga não encontrada no arquivo.")
+
+
+@bp.before_request
+def _protect_private_room_and_game():
+    if request.method == "OPTIONS":
+        return
+    args = request.view_args or {}
+    if "room_code" in args:
+        resource = db.session.get(StoredRoom, args["room_code"].upper())
+    elif "game_id" in args:
+        resource = db.session.get(StoredGame, args["game_id"])
+    else:
+        return
+    if resource is not None:
+        if resource.edition == REPUBLICA:
+            g.republica_request = True
+            require_edition_access(resource.edition, _private_edition_viewer(), hide=True)
+        # Keep the row in the request's identity map for endpoints that load it again.
+        g.edition_resource = resource
+
+
+@bp.after_request
+def _prevent_private_edition_caching(response):
+    if getattr(g, "republica_request", False) or request.endpoint == "api.get_auth_me_endpoint":
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 def _verify_google_id_token(credential: str, expected_client_id: str) -> dict:
@@ -569,6 +641,7 @@ def _extract_caller_room_tokens(room_code: str | None = None) -> list[str]:
 
 @bp.route("/rooms", methods=("GET",))
 def list_rooms_endpoint():
+    edition = _authorized_requested_edition(request.args.get("edition"))
     auth_user = resolve_user_from_token(_extract_auth_token())
     token = request.args.get("token") or _extract_auth_token()
     tokens_map = _extract_room_tokens_map()
@@ -578,6 +651,7 @@ def list_rooms_endpoint():
                 caller_token=token,
                 auth_user=auth_user,
                 caller_tokens_by_room=tokens_map,
+                edition=edition,
             )
         }
     )
@@ -586,6 +660,7 @@ def list_rooms_endpoint():
 @bp.route("/rooms", methods=("POST",))
 def post_room_endpoint():
     body = request.get_json(silent=True) or {}
+    edition = _authorized_requested_edition(body.get("edition"))
     host_name = str(body.get("host_name") or "Anfitrião").strip()[:32]
     host_token = body.get("token")
     players = body.get("players")
@@ -661,6 +736,7 @@ def post_room_endpoint():
         bot_speed=bot_speed,
         league_id=str(league_id).strip() if league_id else None,
         is_friendly=is_friendly,
+        edition=edition,
     )
     return jsonify(
         {
@@ -1033,7 +1109,11 @@ def patch_room_endpoint(room_code: str):
             )
             prescan_entries.append((p_key, req_name))
 
-        explicit_bots, used_bot_names = prescan_requested_bot_names(prescan_entries)
+        edition = room.edition
+        edition_avatars = bot_avatars(edition)
+        explicit_bots, used_bot_names = prescan_requested_bot_names(
+            prescan_entries, edition=edition
+        )
 
         for idx, item in enumerate(raw_seats):
             color = SEAT_COLORS[idx]
@@ -1077,7 +1157,9 @@ def patch_room_endpoint(room_code: str):
                 if idx in explicit_bots:
                     bot_label = explicit_bots[idx]
                 else:
-                    bot_label = pick_bot_names(1, exclude=used_bot_names)[0]
+                    bot_label = pick_bot_names(
+                        1, exclude=used_bot_names, edition=edition
+                    )[0]
                     used_bot_names.add(bot_label)
                 updated_seats.append(
                     {
@@ -1087,7 +1169,7 @@ def patch_room_endpoint(room_code: str):
                         "seat_token": None,
                         "seat_kind": "BOT",
                         "username": None,
-                        "avatar_config": dict(BOT_AVATAR_BY_NAME.get(bot_label) or {}),
+                        "avatar_config": dict(edition_avatars.get(bot_label) or {}),
                     }
                 )
         if config.get("league_id"):
@@ -1247,7 +1329,7 @@ def start_room_endpoint(room_code: str):
         if seat["player_key"] == "HUMAN"
     }
     seat_meta = init_presence_metadata(raw_meta, seat_tokens_by_color=seat_tokens)
-    upsert_game_state(game, seat_metadata_by_color=seat_meta)
+    upsert_game_state(game, seat_metadata_by_color=seat_meta, edition=room.edition)
 
     room.game_id = game.id
     room.status = "IN_PROGRESS"
@@ -1256,6 +1338,7 @@ def start_room_endpoint(room_code: str):
     return jsonify(
         {
             "game_id": game.id,
+            "edition": room.edition,
             "room": serialize_room(
                 room,
                 token,
@@ -1598,6 +1681,7 @@ def get_game_endpoint(game_id, state_index):
                             response=json.dumps(
                                 {
                                     "unchanged": True,
+                                    "edition": stored.edition,
                                     "state_index": stored.head_index,
                                 }
                             ),
@@ -1791,10 +1875,18 @@ def post_game_message_endpoint(game_id: str):
 
 @bp.route("/leagues", methods=("GET",))
 def list_leagues_endpoint():
+    cutoff = None
+    if request.args.get("archive") is not None:
+        _, cutoff = _authorized_results_scope()
     auth_user = resolve_user_from_token(_extract_auth_token())
     if auth_user is None:
         return jsonify({"leagues": []})
-    return jsonify({"leagues": list_user_leagues(auth_user.username)})
+    return jsonify(
+        {
+            **({"archive_cutoff": cutoff} if cutoff is not None else {}),
+            "leagues": list_user_leagues(auth_user.username, archive_cutoff=cutoff),
+        }
+    )
 
 
 @bp.route("/leagues", methods=("POST",))
@@ -1864,17 +1956,20 @@ def get_leaderboard_endpoint():
     limit = min(max(request.args.get("limit", 100, type=int), 1), 200)
     season = request.args.get("season")
     league_id = (request.args.get("league_id") or "").strip() or None
+    edition, cutoff = _authorized_results_scope()
     auth_user = resolve_user_from_token(_extract_auth_token())
     if league_id:
         if auth_user is None:
             abort(401, description="Faça login para visualizar o ranking desta liga.")
-        get_league_for_member(league_id, auth_user.username)
+        _require_results_league(league_id, auth_user.username, cutoff)
     return jsonify(
         get_leaderboard_bundle(
             season_id=season,
             limit=limit,
             league_id=league_id,
             viewer_username=auth_user.username if auth_user else None,
+            edition=edition,
+            archive_cutoff=cutoff,
         )
     )
 
@@ -1884,19 +1979,23 @@ def get_matches_endpoint():
     username = request.args.get("username")
     season = request.args.get("season")
     league_id = (request.args.get("league_id") or "").strip() or None
+    edition, cutoff = _authorized_results_scope()
     limit = min(max(request.args.get("limit", 30, type=int), 1), 100)
     if league_id:
         auth_user = resolve_user_from_token(_extract_auth_token())
         if auth_user is None:
             abort(401, description="Faça login para visualizar o histórico desta liga.")
-        get_league_for_member(league_id, auth_user.username)
+        _require_results_league(league_id, auth_user.username, cutoff)
     return jsonify(
         {
+            **({"archive_cutoff": cutoff} if cutoff is not None else {}),
             "matches": get_match_history(
                 username=username,
                 limit=limit,
                 season_id=season,
                 league_id=league_id,
+                edition=edition,
+                archive_cutoff=cutoff,
             )
         }
     )

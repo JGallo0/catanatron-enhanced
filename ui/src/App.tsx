@@ -60,7 +60,11 @@ function App() {
                   path="/games/:gameId"
                   element={<GameScreen replayMode={false} />}
                 />
-                <Route path="/" element={<HomePage />} />
+                <Route path="/" element={<HomePage key="ilha" />} />
+                <Route
+                  path="/republica"
+                  element={<HomePage key="republica" edition="republica" />}
+                />
               </Routes>
             </Suspense>
           </Router>

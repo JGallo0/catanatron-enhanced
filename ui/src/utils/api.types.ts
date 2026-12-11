@@ -381,7 +381,10 @@ export type RoomLeagueInfo = {
   all_members_seated: boolean;
 };
 
+export type Edition = "ilha" | "republica";
+
 export type RoomState = {
+  edition?: Edition;
   room_code: string;
   status: "WAITING" | "IN_PROGRESS" | "PAUSED";
   game_id: string | null;
@@ -414,6 +417,7 @@ export type SeatTakeoverInfo = {
 };
 
 export type GameState = {
+  edition?: Edition;
   tiles: PlacedTile[];
   adjacent_tiles: Record<string, Tile[]>;
   bot_colors: Color[];
@@ -515,6 +519,7 @@ export type LeaderboardEntry = {
 };
 
 export type LeaderboardBundle = {
+  archive_cutoff?: number;
   season: string;
   active_season: string;
   seasons: SeasonInfo[];
@@ -540,6 +545,7 @@ export type MatchParticipant = {
 };
 
 export type MatchRecord = {
+  edition?: Edition;
   game_id: string;
   room_code?: string | null;
   league_id?: string | null;

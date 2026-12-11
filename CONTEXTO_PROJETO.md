@@ -208,7 +208,7 @@ Os retratos legados `.webp` herdados do Catan Universe foram completamente apose
 - **Correção de bots travando no meio do jogo & Typecheck:**
   - Histórico completo de estados desacoplado de gravações síncronas pesadas no `localStorage`, evitando erro de estouro de cota e congelamento de IA, e `npx tsc --noEmit` 100% limpo.
 - **Bloco 1 Concluído: Autenticação Persistente, Histórico de Partidas e Ranking Global (Leaderboard):**
-  - **Autenticação Multi-dispositivo sem envio de e-mails (Compatível com Plano Free do Supabase/Vercel):**
+  - **Autenticação em vários dispositivos sem envio de e-mails:**
     - Abas separadas na Home para **Entrar** e **Criar Conta**, além de botão **Google Sign-In** automático (`accounts.google.com/gsi/client`).
     - Senhas seguras com hash PBKDF2 + salt aleatório (`120.000` iterações SHA-256) e suporte a upgrade transparente de hashes legados.
     - Sessões independentes por dispositivo na tabela `user_sessions` (`sess_<hex>`), permitindo manter login no PC e no celular simultaneamente e fazer logout isolado.
@@ -369,17 +369,28 @@ Os retratos legados `.webp` herdados do Catan Universe foram completamente apose
 
 ---
 
-## 6. Guia de Variáveis de Ambiente (Vercel & Supabase Gratuito)
+## 6. Vercel Hobby, Neon e acesso à República
 
-Para colocar o backend em produção na **Vercel** com persistência no **Supabase**:
+A Ilha usa o Flask na Vercel e o PostgreSQL do Neon. O Google autentica os jogadores no domínio principal, e o Neon guarda as contas e as sessões.
 
 | Variável | Onde obter | Descrição |
 |---|---|---|
-| `DATABASE_URL` | **Supabase Dashboard** -> Project Settings -> Database -> Connection Pooling (Session ou Transaction mode, porta `6543` / IPv4) | URL de conexão PostgreSQL (ex: `postgresql://postgres.[ref]:[senha]@aws-0-[regiao].pooler.supabase.com:6543/postgres`). Evita problemas de IPv6 na Vercel Serverless. As tabelas e colunas são criadas/migradas automaticamente pelo `models.py` na inicialização. |
-| `GOOGLE_CLIENT_ID` | **Google Cloud Console** -> APIs & Services -> Credentials -> OAuth 2.0 Client IDs (Web application) | ID do cliente Google para login com 1 clique (ex: `123456...apps.googleusercontent.com`). Adicionar `http://localhost:3000`, `http://localhost:5173` e a URL da Vercel (`https://*.vercel.app`) em *Authorized JavaScript origins*. Opcionalmente defina também `VITE_GOOGLE_CLIENT_ID` no ambiente do Vite. |
-| `SECRET_KEY` | Qualquer string aleatória | Chave de segurança usada internamente pelo Flask para assinar sessões. |
+| `DATABASE_URL` | Neon → **Conectar** → URL com pool de conexões | Use a conexão do banco de produção da Ilha. O Flask também reconhece `POSTGRES_URL`. Mantenha a URL no ambiente do servidor. |
+| `ILHA_DATABASE_URL` | Neon → **Conectar** na branch copiada → URL com pool de conexões | Adicione como variável sensível restrita a **Produção** na Vercel. A versão unificada usa essa conexão primeiro. A conexão integrada `DATABASE_URL` permanece para o deploy da República antiga. |
+| `GOOGLE_CLIENT_ID` | Plataforma Google Auth → **Clientes** → **Aplicativo da Web** | Use o ID já registrado para o domínio principal. O botão usa um callback no navegador. Nas origens JavaScript autorizadas, cadastre a origem HTTPS exata com protocolo e domínio. |
+| `REPUBLICA_ALLOWED_EMAILS` | Variáveis de ambiente do projeto da Ilha na Vercel | Informe os e-mails verificados das contas Google convidadas, separados por vírgulas. Sem essa variável, a República fica fechada. O login Google da Ilha continua disponível. |
+| `REPUBLICA_ARCHIVE_CUTOFF` | Horário da separação validado na cópia do Neon | Informe o instante inclusivo da separação, em segundos Unix UTC. Configure apenas na versão unificada depois de validar a cópia. O arquivo fica indisponível enquanto o horário estiver ausente, for inválido ou estiver no futuro. |
+| `SECRET_KEY` | Valor aleatório gerado para o ambiente | Chave privada usada pelo Flask. |
 
-> **Nota sobre o plano gratuito do Supabase:** Nossa arquitetura de login utiliza Google OAuth via ID Token + PBKDF2 direto no banco SQL. Isso significa que **nenhum e-mail transacional é disparado pelo Supabase**, garantindo que o sistema funcione 100% dentro dos limites do plano gratuito sem bloqueios de cota de SMTP!
+### Entrada e preservação da República atual
+
+- A rota `/` abre a Ilha. Depois que o servidor confirmar o convite, o botão **Entrar na República** abre `/republica` com a mesma sessão Google. A edição fica gravada na criação da sala ou partida.
+- Em **Ranking e histórico** da República, **Partidas novas** consulta os resultados da edição privada. **Arquivo da República** exibe em modo somente leitura os registros do antigo banco compartilhado até o horário configurado, com as regras e o elenco de bots do ranking legado. Ligas anteriores aparecem para seus membros. A consulta histórica usa a cópia validada do banco da Ilha e preserva os registros como foram gravados.
+- As consultas da República usam permissão de membro e a edição do registro, inclusive em links diretos. O padrão para registros anteriores é Ilha. O seletor para voltar à Ilha aparece na página inicial da República.
+- Os dados de partidas, salas, mensagens e rankings são autorizados pelo servidor. A arte e os catálogos ficam em arquivos estáticos do frontend, carregados pela interface da República.
+- Mantenha o projeto, o domínio e a conexão Neon da República anterior em funcionamento durante a transição. Esta integração cria dados próprios para as novas partidas no site da Ilha. O histórico e a classificação anteriores continuam no link antigo.
+- Antes de habilitar em produção, confirme no Neon que `ILHA_DATABASE_URL` aponta para a branch copiada e que a República antiga continua na branch original. A aplicação bloqueia a inicialização da República em Produção sem a conexão dedicada. O alias com pool do banco original também é recusado.
+- O acesso do Angelen continua pelo login que ele usa no link anterior até sua conta Google ser conhecida e convidada. Na preparação do arquivo, valide a cópia do banco comparando as partidas, os resultados e os rankings anteriores. Registre o horário UTC do corte depois de conferir a última partida que deve aparecer no arquivo.
 
 - **Bloco 18 Concluído (main & Produção Vercel): Padronização Visual no Vetor Ultra-HD Nativo (Resolução Infinita Catan Universe):**
   - **Diagnóstico da Perda de Resolução no Zoom:** Identificado que cada hexágono em [`Tile.tsx`](ui/src/pages/Tile.tsx) continha duas camadas sobrepostas — a Camada 1 no fundo com a ilustração vetorial SVG nativa (`TerrainHexIllustration`), e a Camada 2 por cima com uma tag `<img>` carregando o arquivo rasterizado `.webp` (Diorama/Clássica). Durante trocas de tema ou montagem de tela, a imagem ficava temporariamente em `opacity: 0`, revelando por uma fração de segundo a nitidez cristalina do vetor matemático. Ao terminar o carregamento, a imagem bitmap sobrepunha o vetor e, ao aplicar zoom pela GPU via `transform: scale`, o navegador esticava os pixels com interpolação bilinear e esticamento não-uniforme (`object-fit: fill`), causando o desfoque percebido pelo usuário.

@@ -39,6 +39,24 @@
   margin-bottom: 12px;
 }
 
+.leaderboard-republica-views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 10px;
+
+  button:focus-visible {
+    outline: 2px solid #fde047;
+    outline-offset: 2px;
+  }
+}
+
+.leaderboard-archive-note {
+  margin: 0 0 12px;
+  color: #cbd5e1;
+  font-size: 0.85rem;
+}
+
 .leaderboard-league-bar {
   display: flex;
   align-items: center;

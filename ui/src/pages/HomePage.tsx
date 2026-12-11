@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Button } from "@mui/material";
 import VolumeUpIcon from "@mui/icons-material/VolumeUp";
 import VolumeDownIcon from "@mui/icons-material/VolumeDown";
@@ -12,12 +12,14 @@ import {
   fetchCurrentAccount,
   getAuthConfig,
   getPlayers,
+  getRoom,
   getSavedAccount,
   leaveRoom,
   listActiveRooms,
   logoutAccount,
   saveGameRoomCode,
   type AuthConfig,
+  type Edition,
   type PlayerAccount,
   type PlayerEntry,
 } from "../utils/apiClient";
@@ -57,8 +59,13 @@ const LazyAvatar3DCanvas = lazy(
   () => import("../components/avatar3d/Avatar3DCanvas")
 );
 
-export default function HomePage() {
+type RepublicaBotCatalog = typeof import("../config/republicaBotCatalog");
+
+export default function HomePage({ edition = "ilha" }: { edition?: Edition }) {
   const { language, t } = useLanguage();
+  const isRepublica = edition === "republica";
+  const [canAccessRepublica, setCanAccessRepublica] = useState<boolean | null>(null);
+  const [republicaBots, setRepublicaBots] = useState<RepublicaBotCatalog | "error" | null>(null);
   const [available, setAvailable] = useState<PlayerEntry[]>(DEFAULT_PLAYERS);
   const [account, setAccount] = useState<PlayerAccount | null>(() =>
     getSavedAccount()
@@ -97,7 +104,7 @@ export default function HomePage() {
 
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const isVictoryPreview = searchParams.get("victoryPreview") === "1";
+  const isVictoryPreview = !isRepublica && searchParams.get("victoryPreview") === "1";
 
   const victoryPreviewState = useMemo<GameState | null>(() => {
     if (!isVictoryPreview) return null;
@@ -267,10 +274,17 @@ export default function HomePage() {
   ]);
 
   const refreshRooms = useCallback(() => {
-    listActiveRooms(account?.auth_token)
-      .then(setActiveRooms)
-      .catch(() => {});
-  }, [account?.auth_token]);
+    if (isRepublica && !canAccessRepublica) return;
+    const rooms = isRepublica
+      ? listActiveRooms(account?.auth_token, "republica")
+      : listActiveRooms(account?.auth_token);
+    rooms.then(setActiveRooms).catch((error) => {
+      if (isRepublica && [401, 403].includes(error?.response?.status)) {
+        setCanAccessRepublica(false);
+        setActiveRooms([]);
+      }
+    });
+  }, [account?.auth_token, canAccessRepublica, isRepublica]);
 
   const handleCloseRoom = useCallback(
     async (roomCode: string) => {
@@ -302,6 +316,19 @@ export default function HomePage() {
     [refreshRooms]
   );
 
+  const refreshAccount = useCallback(async () => {
+    try {
+      const current = await (isRepublica
+        ? fetchCurrentAccount({ requireOnline: true })
+        : fetchCurrentAccount());
+      setAccount(current);
+      setCanAccessRepublica(current?.can_access_republica === true);
+      if (current) setHostName(current.display_name);
+    } catch {
+      setCanAccessRepublica(false);
+    }
+  }, [isRepublica]);
+
   useEffect(() => {
     getPlayers()
       .then((list) => {
@@ -313,17 +340,23 @@ export default function HomePage() {
       .then(setAuthConfig)
       .catch(() => {});
 
-    fetchCurrentAccount()
-      .then((acc) => {
-        if (acc) {
-          setAccount(acc);
-          setHostName(acc.display_name);
-        } else {
-          setAccount(null);
-        }
+    void refreshAccount();
+  }, [refreshAccount]);
+
+  useEffect(() => {
+    if (!isRepublica || !canAccessRepublica) return;
+    let cancelled = false;
+    import("../config/republicaBotCatalog")
+      .then((catalog) => {
+        if (!cancelled) setRepublicaBots(catalog);
       })
-      .catch(() => {});
-  }, []);
+      .catch(() => {
+        if (!cancelled) setRepublicaBots("error");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isRepublica, canAccessRepublica]);
 
   useEffect(() => {
     refreshRooms();
@@ -344,6 +377,8 @@ export default function HomePage() {
     ), []);
 
   const handleLogout = async () => {
+    setCanAccessRepublica(false);
+    setActiveRooms([]);
     setFriendsOpen(false);
     setAvatarStudioOpen(false);
     await logoutAccount();
@@ -351,7 +386,7 @@ export default function HomePage() {
     const gp = getGuestProfile();
     setGuestProfile(gp);
     setHostName(gp.display_name);
-    refreshRooms();
+    if (isRepublica) navigate("/", { replace: true });
   };
 
   const handleOpenAuth = (banner?: string) => {
@@ -361,6 +396,17 @@ export default function HomePage() {
 
   const handleOpenAvatarStudio = () => {
     setAvatarStudioOpen(true);
+  };
+
+  const handleAuthenticated = (logged: PlayerAccount) => {
+    setAccount(logged);
+    setHostName(logged.display_name);
+    if (isRepublica) {
+      setCanAccessRepublica(null);
+      void refreshAccount();
+    } else {
+      setCanAccessRepublica(logged.can_access_republica === true);
+    }
   };
 
   const resolvedFrame = account
@@ -387,6 +433,50 @@ export default function HomePage() {
       ),
     [account, guestProfile, effectiveHeroUsername]
   );
+
+  const authModal = (
+    <AuthModal
+      open={authModalOpen}
+      onClose={() => setAuthModalOpen(false)}
+      authConfig={authConfig}
+      promptBanner={authPromptBanner}
+      onAuthenticated={handleAuthenticated}
+    />
+  );
+
+  if (isRepublica && (!canAccessRepublica || !republicaBots || republicaBots === "error")) {
+    const pending = canAccessRepublica === null || (canAccessRepublica && !republicaBots);
+    return (
+      <main className="home-page home-page--stage home-republica-gate">
+        <section className="home-republica-gate__panel">
+          <h1>República privada</h1>
+          <p role="status">
+            {pending
+              ? "Carregando a República…"
+              : republicaBots === "error"
+                ? "Não foi possível carregar a República. Atualize a página para tentar novamente."
+                : "A República é reservada a contas convidadas."}
+          </p>
+          <div className="home-republica-gate__actions">
+            {!pending && canAccessRepublica === false && !account && (
+              <Button
+                variant="contained"
+                onClick={() => handleOpenAuth("Use a conta Google que recebeu o convite.")}
+              >
+                Entrar na conta
+              </Button>
+            )}
+            <Link className="home-edition-link" to="/">Voltar para a Ilha</Link>
+          </div>
+        </section>
+        {authModal}
+      </main>
+    );
+  }
+
+  const botCatalog = isRepublica && republicaBots !== "error"
+    ? republicaBots ?? undefined
+    : undefined;
 
   return (
     <div className="home-page home-page--stage">
@@ -452,13 +542,18 @@ export default function HomePage() {
         </div>
 
         <div className="home-topbar__center">
-          <h1 className="logo">Rule the Isle</h1>
-          <p className="home-hero-subtitle">
+          <h1 className="logo">{isRepublica ? "Mesa da República" : "Rule the Isle"}</h1>
+          {!isRepublica && <p className="home-hero-subtitle">
             {t(
               "Confrontos online entre amigos e offline com bots que não travam",
               "Online matches with friends & offline games with bots that never stall"
             )}
-          </p>
+          </p>}
+          {isRepublica ? (
+            <Link className="home-edition-link" to="/">Voltar para a Ilha</Link>
+          ) : canAccessRepublica ? (
+            <Link className="home-edition-link" to="/republica">Entrar na República</Link>
+          ) : null}
         </div>
 
         <div className="home-topbar__right">
@@ -467,7 +562,9 @@ export default function HomePage() {
               <div className="home-rank-pill__stats">
                 <span className="home-rank-pill__rank">
                   🏆{" "}
-                  {typeof account.leaderboard_rank === "number"
+                  {isRepublica
+                    ? "Ranking da República"
+                    : typeof account.leaderboard_rank === "number"
                     ? `#${account.leaderboard_rank} ${t("no Ranking", "Ranked")}`
                     : t("Ranking Ativo", "Ranked Active")}
                 </span>
@@ -614,9 +711,11 @@ export default function HomePage() {
           >
             🎨 {t("Personalizar Avatar", "Customize Avatar")}
           </Button>
-          <Button variant="outlined" className="home-dock-btn home-dock-btn--friends" startIcon={<Users size={19} />} onClick={() => setFriendsOpen(true)}>
-            Amigos
-          </Button>
+          {!isRepublica && (
+            <Button variant="outlined" className="home-dock-btn home-dock-btn--friends" startIcon={<Users size={19} />} onClick={() => setFriendsOpen(true)}>
+              Amigos
+            </Button>
+          )}
         </nav>
 
         <footer className="home-page__legal-footer">
@@ -639,19 +738,11 @@ export default function HomePage() {
         </footer>
       </section>
 
-      <AuthModal
-        open={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
-        authConfig={authConfig}
-        promptBanner={authPromptBanner}
-        onAuthenticated={(logged) => {
-          setAccount(logged);
-          setHostName(logged.display_name);
-          refreshRooms();
-        }}
-      />
+      {authModal}
 
       <MatchSetupModal
+        edition={edition}
+        republicaBots={botCatalog}
         mode={setupMode}
         onClose={() => setSetupMode(null)}
         availablePlayers={available}
@@ -670,10 +761,15 @@ export default function HomePage() {
       />
 
       <OpenLobbyModal
+        republicaBots={botCatalog}
         open={openLobbyOpen}
         onClose={() => setOpenLobbyOpen(false)}
         rooms={activeRooms}
-        onJoinRoom={(roomCode) => {
+        onJoinRoom={async (roomCode) => {
+          if (isRepublica && !activeRooms.some((room) => room.room_code === roomCode)) {
+            const room = await getRoom(roomCode);
+            if (room.edition !== "republica") throw new Error("Use um código de sala da República.");
+          }
           setOpenLobbyOpen(false);
           navigate(`/rooms/${roomCode}`);
         }}
@@ -697,6 +793,7 @@ export default function HomePage() {
       />
 
       <LeaderboardModal
+        edition={edition}
         open={leaderboardOpen}
         onClose={() => setLeaderboardOpen(false)}
         currentUsername={account?.username}

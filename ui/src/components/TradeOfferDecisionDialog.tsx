@@ -93,6 +93,7 @@ export default function TradeOfferDecisionDialog({
     colorMeta[proposerColor]?.label || proposerColor
   );
   const proposerAvatar = resolveSeatAvatarProps({
+    edition: gameState.edition,
     color: proposerColor,
     isBot: gameState.bot_colors.includes(proposerColor),
     seatIndex: Math.max(0, gameState.colors.indexOf(proposerColor)),

@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { lazy, Suspense, useMemo } from "react";
 import classnames from "classnames";
 
 import { SQRT3 } from "../utils/coordinates";
@@ -13,8 +13,11 @@ import Tile from "./Tile";
 import Node from "./Node";
 import Edge, { toEdgeId, type EdgeId } from "./Edge";
 import Robber from "./Robber";
+import DiceRollOverlay, { type DiceRollOverlayProps } from "../components/DiceRollOverlay";
 
 import "./Board.scss";
+
+const RepublicTable = lazy(() => import("../components/RepublicTable"));
 
 /**
  * Computes optimal hex size based on available canvas dimensions.
@@ -27,6 +30,99 @@ function computeDefaultSize(divWidth: number, divHeight: number): number {
     return maxSizeThatRespectsHeight;
   }
   return divWidth / numLevels / SQRT3;
+}
+
+export type BoardLayoutMetrics = {
+  canvasWidth: number;
+  canvasHeight: number;
+  topHudClearance: number;
+  bottomConsoleClearance: number;
+  size: number;
+  center: [number, number];
+};
+
+export function computeBoardLayout(params: {
+  width: number;
+  height: number;
+  containerWidth?: number;
+  containerHeight?: number;
+  hudClearance?: { top: number; bottom: number };
+  isMobile: boolean;
+}): BoardLayoutMetrics {
+  const { width, height, containerWidth, containerHeight, hudClearance, isMobile } = params;
+  const isCompactHeight = height <= 520;
+  const hasMeasuredContainer =
+    typeof containerWidth === "number" &&
+    containerWidth > 0 &&
+    typeof containerHeight === "number" &&
+    containerHeight > 0;
+  const fallbackCanvasWidth = Math.max(280, width);
+
+  const topHudClearance =
+    hudClearance?.top ?? (isCompactHeight ? 56 : isMobile ? 84 : 108);
+  const bottomConsoleClearance =
+    hudClearance?.bottom ?? (isCompactHeight ? 64 : isMobile ? 100 : 128);
+  const verticalSafetyMargin = topHudClearance + bottomConsoleClearance;
+
+  const canvasWidth = hasMeasuredContainer ? containerWidth : fallbackCanvasWidth;
+  const canvasHeight = hasMeasuredContainer
+    ? Math.max(200, containerHeight)
+    : height;
+
+  const availableCanvasWidth = Math.max(280, canvasWidth);
+  const availableCanvasHeight = Math.max(
+    isCompactHeight ? 220 : 300,
+    canvasHeight - verticalSafetyMargin
+  );
+  const margin = isMobile ? 8 : 12;
+
+  const size = computeDefaultSize(
+    availableCanvasWidth - margin,
+    availableCanvasHeight - margin
+  );
+
+  const verticalOffset = hudClearance ? 0 : isCompactHeight ? 4 : isMobile ? 8 : 22;
+  const center: [number, number] = [
+    canvasWidth / 2,
+    topHudClearance + availableCanvasHeight / 2 + verticalOffset,
+  ];
+
+  return {
+    canvasWidth,
+    canvasHeight,
+    topHudClearance,
+    bottomConsoleClearance,
+    size,
+    center,
+  };
+}
+
+export function getRepublicaDicePosition(center: [number, number], size: number) {
+  return {
+    x: center[0] + size * 10.5,
+    y: center[1] + size * 0.3,
+    scale: Math.max(0.48, size / 70),
+  };
+}
+
+export function isRepublicaDiceBoxVisible(
+  metrics: BoardLayoutMetrics,
+  transform: { scale: number; positionX: number; positionY: number }
+): boolean {
+  const position = getRepublicaDicePosition(metrics.center, metrics.size);
+  const x = transform.positionX + position.x * transform.scale;
+  const y = transform.positionY + position.y * transform.scale;
+  const effectiveScale = position.scale * transform.scale;
+  const halfWidth = 92 * effectiveScale;
+  const halfHeight = 74 * effectiveScale;
+
+  return (
+    metrics.size > 0 &&
+    x - halfWidth >= 8 &&
+    x + halfWidth <= metrics.canvasWidth - 8 &&
+    y - halfHeight >= metrics.topHudClearance &&
+    y + halfHeight <= metrics.canvasHeight - metrics.bottomConsoleClearance
+  );
 }
 
 function getLastRolledSum(gameState: GameState): number | null {
@@ -74,6 +170,7 @@ type BoardProps = {
   pendingColor?: Color | null;
   pendingBuilding?: BuildingType | null;
   pendingRobberCoordinate?: TileCoordinate | null;
+  diceStage?: DiceRollOverlayProps | null;
 };
 
 export default function Board({
@@ -101,48 +198,17 @@ export default function Board({
   pendingColor = null,
   pendingBuilding = null,
   pendingRobberCoordinate = null,
+  diceStage = null,
 }: BoardProps) {
-  // Exact available viewport: prefer ResizeObserver container bounds when mounted in ZoomableBoard
-  const leftSidebarWidth = 0;
-  const isCompactHeight = height <= 520;
-  const hasMeasuredContainer =
-    typeof containerWidth === "number" &&
-    containerWidth > 0 &&
-    typeof containerHeight === "number" &&
-    containerHeight > 0;
-  const fallbackCanvasWidth = Math.max(280, width - leftSidebarWidth);
-
-  // Clearance for floating top bar (players + prompt banner) and bottom console (cards + actions)
-  // Ensures all 19 hexes and 9 coastal harbor ships are 100% visible on load without cropping
-  const topHudClearance = hudClearance?.top ?? (isCompactHeight ? 56 : isMobile ? 84 : 108);
-  const bottomConsoleClearance = hudClearance?.bottom ?? (isCompactHeight ? 64 : isMobile ? 100 : 128);
-  const verticalSafetyMargin = topHudClearance + bottomConsoleClearance;
-
-  const canvasWidth = hasMeasuredContainer ? containerWidth : fallbackCanvasWidth;
-  const canvasHeight = hasMeasuredContainer
-    ? Math.max(200, containerHeight)
-    : height;
-
-  const availableCanvasWidth = Math.max(280, canvasWidth);
-  const availableCanvasHeight = Math.max(
-    isCompactHeight ? 220 : 300,
-    canvasHeight - verticalSafetyMargin
-  );
-  const margin = isMobile ? 8 : 12;
-
-  const size = computeDefaultSize(
-    availableCanvasWidth - margin,
-    availableCanvasHeight - margin
-  );
-
-  // Optical center calibrated to Print 2:
-  // Nudged slightly down (+22px on desktop, +8px on mobile) so the top harbor ships
-  // sit comfortably below the prompt banner while the bottom harbor ships clear the console dock
-  const verticalOffset = hudClearance ? 0 : isCompactHeight ? 4 : isMobile ? 8 : 22;
-  const center: [number, number] = [
-    canvasWidth / 2,
-    topHudClearance + availableCanvasHeight / 2 + verticalOffset,
-  ];
+  const { canvasWidth, canvasHeight, size, center } = computeBoardLayout({
+    width,
+    height,
+    containerWidth,
+    containerHeight,
+    hudClearance,
+    isMobile,
+  });
+  const isRepublica = gameState.edition === "republica";
 
   const lastRolledSum = useMemo(() => getLastRolledSum(gameState), [gameState]);
   const robberCoordKey = `${gameState.robber_coordinate}`;
@@ -231,83 +297,88 @@ export default function Board({
 
   return (
     <div
-      className={classnames("board", { show })}
+      className={classnames("board", { show, "board--republica": isRepublica })}
       style={{
         width: canvasWidth,
         height: canvasHeight,
       }}
     >
-      {/* Realistic Sunset Ocean Lagoons, Turquoise Coastal Shoals & Nautical Chart */}
-      <div
-        className="board__seascape-underlay"
-        style={{
-          left: center[0],
-          top: center[1],
-          width: size * 10.6,
-          height: size * 10.6,
-        }}
-        aria-hidden="true"
-      >
-        <svg viewBox="0 0 600 600" width="100%" height="100%">
-          <defs>
-            <radialGradient id="catanReefShallow" cx="50%" cy="50%" r="48%">
-              <stop offset="0%" stopColor="#fde68a" stopOpacity="0.46" />
-              <stop offset="46%" stopColor="#2dd4bf" stopOpacity="0.42" />
-              <stop offset="68%" stopColor="#0284c7" stopOpacity="0.28" />
-              <stop offset="86%" stopColor="#075985" stopOpacity="0.1" />
-              <stop offset="100%" stopColor="#04182b" stopOpacity="0" />
-            </radialGradient>
-            <radialGradient id="catanSunCaustic" cx="62%" cy="32%" r="36%">
-              <stop offset="0%" stopColor="#fef08a" stopOpacity="0.26" />
-              <stop offset="60%" stopColor="#f59e0b" stopOpacity="0.08" />
-              <stop offset="100%" stopColor="#0284c7" stopOpacity="0" />
-            </radialGradient>
-          </defs>
+      {isRepublica ? (
+        <Suspense fallback={null}>
+          <RepublicTable center={center} size={size} />
+        </Suspense>
+      ) : (
+        <div
+          className="board__seascape-underlay"
+          style={{
+            left: center[0],
+            top: center[1],
+            width: size * 10.6,
+            height: size * 10.6,
+          }}
+          aria-hidden="true"
+        >
+          <svg viewBox="0 0 600 600" width="100%" height="100%">
+            <defs>
+              <radialGradient id="catanReefShallow" cx="50%" cy="50%" r="48%">
+                <stop offset="0%" stopColor="#fde68a" stopOpacity="0.46" />
+                <stop offset="46%" stopColor="#2dd4bf" stopOpacity="0.42" />
+                <stop offset="68%" stopColor="#0284c7" stopOpacity="0.28" />
+                <stop offset="86%" stopColor="#075985" stopOpacity="0.1" />
+                <stop offset="100%" stopColor="#04182b" stopOpacity="0" />
+              </radialGradient>
+              <radialGradient id="catanSunCaustic" cx="62%" cy="32%" r="36%">
+                <stop offset="0%" stopColor="#fef08a" stopOpacity="0.26" />
+                <stop offset="60%" stopColor="#f59e0b" stopOpacity="0.08" />
+                <stop offset="100%" stopColor="#0284c7" stopOpacity="0" />
+              </radialGradient>
+            </defs>
 
-          <circle cx="300" cy="300" r="292" fill="url(#catanReefShallow)" />
-          <circle cx="300" cy="300" r="285" fill="url(#catanSunCaustic)" />
+            <circle cx="300" cy="300" r="292" fill="url(#catanReefShallow)" />
+            <circle cx="300" cy="300" r="285" fill="url(#catanSunCaustic)" />
 
-          {/* Gentle coastal surf ripples embracing Catan Island */}
-          <circle
-            className="board__surf-ring board__surf-ring--inner"
-            cx="300"
-            cy="300"
-            r="204"
-            fill="none"
-            stroke="rgba(224, 242, 254, 0.34)"
-            strokeWidth="2.4"
-            strokeDasharray="18 14 8 16"
-          />
-          <circle
-            className="board__surf-ring board__surf-ring--outer"
-            cx="300"
-            cy="300"
-            r="238"
-            fill="none"
-            stroke="rgba(125, 211, 252, 0.24)"
-            strokeWidth="2"
-            strokeDasharray="28 22 10 24"
-          />
+            {/* Gentle coastal surf ripples embracing Catan Island */}
+            <circle
+              className="board__surf-ring board__surf-ring--inner"
+              cx="300"
+              cy="300"
+              r="204"
+              fill="none"
+              stroke="rgba(224, 242, 254, 0.34)"
+              strokeWidth="2.4"
+              strokeDasharray="18 14 8 16"
+            />
+            <circle
+              className="board__surf-ring board__surf-ring--outer"
+              cx="300"
+              cy="300"
+              r="238"
+              fill="none"
+              stroke="rgba(125, 211, 252, 0.24)"
+              strokeWidth="2"
+              strokeDasharray="28 22 10 24"
+            />
 
-          {/* Faint nautical atlas rhumb ring & miniature compass rose */}
-          <circle
-            cx="300"
-            cy="300"
-            r="268"
-            fill="none"
-            stroke="rgba(250, 204, 21, 0.14)"
-            strokeWidth="1"
-            strokeDasharray="4 8"
-          />
-          <g transform="translate(506, 492)" opacity="0.34">
-            <circle cx="0" cy="0" r="22" fill="none" stroke="#fde68a" strokeWidth="1" />
-            <polygon points="0,-24 4,-4 0,-8 -4,-4" fill="#facc15" />
-            <polygon points="0,24 4,4 0,8 -4,4" fill="#bae6fd" />
-            <polygon points="24,0 4,4 8,0 4,-4" fill="#bae6fd" />
-            <polygon points="-24,0 -4,4 -8,0 -4,-4" fill="#bae6fd" />
-          </g>
-        </svg>
-      </div>
+            {/* Faint nautical atlas rhumb ring & miniature compass rose */}
+            <circle
+              cx="300"
+              cy="300"
+              r="268"
+              fill="none"
+              stroke="rgba(250, 204, 21, 0.14)"
+              strokeWidth="1"
+              strokeDasharray="4 8"
+            />
+            <g transform="translate(506, 492)" opacity="0.34">
+              <circle cx="0" cy="0" r="22" fill="none" stroke="#fde68a" strokeWidth="1" />
+              <polygon points="0,-24 4,-4 0,-8 -4,-4" fill="#facc15" />
+              <polygon points="0,24 4,4 0,8 -4,4" fill="#bae6fd" />
+              <polygon points="24,0 4,4 8,0 4,-4" fill="#bae6fd" />
+              <polygon points="-24,0 -4,4 -8,0 -4,-4" fill="#bae6fd" />
+            </g>
+          </svg>
+        </div>
+      )}
       {tiles}
       {edges}
       {nodes}
@@ -317,6 +388,9 @@ export default function Board({
         coordinate={pendingRobberCoordinate ?? gameState.robber_coordinate}
         isPending={Boolean(pendingRobberCoordinate)}
       />
+      {isRepublica && diceStage && (
+        <DiceRollOverlay {...diceStage} anchor={getRepublicaDicePosition(center, size)} />
+      )}
     </div>
   );
 }

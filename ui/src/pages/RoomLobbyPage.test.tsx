@@ -109,6 +109,23 @@ beforeEach(() => {
 });
 
 describe("RoomLobbyPage", () => {
+  test("identifica a sala da República e mostra o bot escolhido nessa edição", async () => {
+    vi.mocked(getRoom).mockResolvedValue({
+      ...hostRoom,
+      edition: "republica",
+      seats: [
+        ...hostRoom.seats.slice(0, 2),
+        { ...hostRoom.seats[2], player_name: "Cassão" },
+      ],
+    });
+    renderLobby();
+
+    expect(await screen.findByText("Mesa da República")).toBeInTheDocument();
+    expect(within(screen.getByTestId("lobby-hero-card-ORANGE")).getByText("Cassão"))
+      .toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Voltar/ })).toHaveAttribute("href", "/republica");
+  });
+
   test("renders scenic stage lineup without duplicate match configuration panels or home menu buttons", async () => {
     localStorage.setItem("catan_room_token_RM9988", "tok_host_99");
     vi.mocked(getRoom).mockResolvedValue(hostRoom);

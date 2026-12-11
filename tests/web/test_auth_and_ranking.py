@@ -727,3 +727,36 @@ def test_health_endpoint_and_database_url_normalization(app, client, monkeypatch
     assert engine.dialect.name == "postgresql"
     engine.dispose()
 
+
+def test_ilha_database_url_selects_the_copy(monkeypatch):
+    from catanatron.web import _resolve_database_url
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@ep-original.neon.tech/neondb")
+    monkeypatch.setenv("ILHA_DATABASE_URL", "postgresql://user:other@ep-ilha-pooler.neon.tech/neondb")
+
+    assert "@ep-ilha-pooler.neon.tech/neondb" in _resolve_database_url("sqlite://")
+
+
+def test_ilha_database_url_refuses_the_original_pooler_alias(monkeypatch):
+    from catanatron.web import _resolve_database_url
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@ep-original.neon.tech/neondb")
+    monkeypatch.setenv(
+        "ILHA_DATABASE_URL",
+        "postgresql://other:pass@ep-original-pooler.neon.tech/neondb?sslmode=require",
+    )
+    with pytest.raises(RuntimeError, match="ainda aponta para o banco original"):
+        _resolve_database_url("sqlite://")
+
+
+def test_vercel_private_release_requires_a_separate_database(monkeypatch):
+    from catanatron.web import _resolve_database_url
+
+    monkeypatch.setenv("VERCEL_ENV", "production")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@ep-original.neon.tech/neondb")
+    monkeypatch.setenv("REPUBLICA_ARCHIVE_CUTOFF", "1770000000")
+    monkeypatch.delenv("ILHA_DATABASE_URL", raising=False)
+
+    with pytest.raises(RuntimeError, match="ILHA_DATABASE_URL"):
+        _resolve_database_url("sqlite://")
+

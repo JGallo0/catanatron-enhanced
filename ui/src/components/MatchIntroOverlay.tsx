@@ -38,6 +38,7 @@ export default function MatchIntroOverlay({
     (c) => !gameState.bot_colors.includes(c)
   );
   const vpsToWin = gameState.game?.vps_to_win ?? 10;
+  const isRepublica = gameState.edition === "republica";
 
   return (
     <div
@@ -55,13 +56,13 @@ export default function MatchIntroOverlay({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="match-intro-overlay__crest" aria-hidden="true">
-          ⚔️⛵⚔️
+          {isRepublica ? "🎲" : "⚔️⛵⚔️"}
         </div>
         <h2 className="match-intro-overlay__title">
           {t("Boa Guerra", "Good War")}
         </h2>
         <p className="match-intro-overlay__subtitle">
-          Rule the Isle • {t("Meta:", "Goal:")}{" "}
+          {isRepublica ? "Edição República" : "Rule the Isle"} • {t("Meta:", "Goal:")}{" "}
           <strong>
             {vpsToWin} {t("Pontos de Vitória", "Victory Points")}
           </strong>
@@ -88,6 +89,7 @@ export default function MatchIntroOverlay({
                     originalUsername === savedAcct.username
                   : !isBot && humanColors.length === 1);
             const resolved = resolveSeatAvatarProps({
+              edition: gameState.edition,
               color,
               isBot,
               isTakenOver,

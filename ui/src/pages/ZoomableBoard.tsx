@@ -24,7 +24,8 @@ import { postAction } from "../utils/apiClient";
 import type { CatanState } from "../store";
 import { useParams } from "react-router-dom";
 import ACTIONS from "../actions";
-import Board from "./Board";
+import Board, { computeBoardLayout, isRepublicaDiceBoxVisible } from "./Board";
+import DiceRollOverlay, { type DiceRollOverlayProps } from "../components/DiceRollOverlay";
 import type {
   Color,
   GameState,
@@ -140,6 +141,7 @@ type ZoomableBoardProps = {
   hudClearance?: { top: number; bottom: number };
   recentNodeId?: number | null;
   recentEdgeId?: string | null;
+  republicaDice?: DiceRollOverlayProps | null;
 };
 
 export const CONFIRM_PLACEMENT_STORAGE_KEY = "catan_confirm_placement_v1";
@@ -181,6 +183,7 @@ export default function ZoomableBoard({
   hudClearance,
   recentNodeId = null,
   recentEdgeId = null,
+  republicaDice = null,
 }: ZoomableBoardProps) {
   const { gameId } = useParams();
   const { state, dispatch } = useContext(store);
@@ -204,6 +207,11 @@ export default function ZoomableBoard({
     width: number;
     height: number;
   } | null>(null);
+  const [boardTransform, setBoardTransform] = useState({
+    scale: 1,
+    positionX: 0,
+    positionY: 0,
+  });
 
   const gameState = displayGameState ?? state.gameState;
   if (!gameState) throw new Error("GameState is not ready!");
@@ -425,16 +433,38 @@ export default function ZoomableBoard({
   }, []);
 
   if (!width || !height) return null;
+  const isRepublica = gameState.edition === "republica";
+  const canAnchorDice = isRepublica && republicaDice?.open && isRepublicaDiceBoxVisible(
+    computeBoardLayout({
+      width,
+      height,
+      containerWidth: containerSize?.width,
+      containerHeight: containerSize?.height,
+      hudClearance,
+      isMobile,
+    }),
+    boardTransform
+  );
 
   return (
     <>
       <TransformWrapper
         initialScale={1}
-        minScale={0.65}
-        maxScale={2.5}
+        minScale={isRepublica ? 0.35 : 0.65}
+        maxScale={isRepublica ? 2.6 : 2.5}
         centerOnInit={true}
-        limitToBounds={true}
+        limitToBounds={!isRepublica}
         smooth={true}
+        onTransformed={isRepublica ? (_ref, transform) => {
+          const { scale, positionX, positionY } = transform;
+          setBoardTransform((prev) =>
+            Math.abs(prev.scale - scale) < 0.01 &&
+            Math.abs(prev.positionX - positionX) < 2 &&
+            Math.abs(prev.positionY - positionY) < 2
+              ? prev
+              : { scale, positionX, positionY }
+          );
+        } : undefined}
         wheel={{ step: 0.05, smoothStep: 0.002 }}
         pinch={{ step: 5 }}
         doubleClick={{ disabled: true }}
@@ -556,8 +586,13 @@ export default function ZoomableBoard({
                     ? pendingPlacement.coordinate
                     : null
                 }
+                diceStage={canAnchorDice ? republicaDice : null}
               />
             </TransformComponent>
+
+            {isRepublica && republicaDice?.open && !canAnchorDice && (
+              <DiceRollOverlay {...republicaDice} />
+            )}
 
             {pendingPlacement && !replayMode && (
               <>

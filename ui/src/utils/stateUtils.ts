@@ -30,7 +30,10 @@ export function getTradeOfferOutcome(records: GameActionRecord[], offerIndex: nu
       const response = getTradeResponse(action);
       if (response) responses.set(action[0], response);
       else {
-        if (action[1] === "CONFIRM_TRADE") confirmedPartner = action[2][10];
+        if (action[1] === "CONFIRM_TRADE") {
+          const partner = action[2][10];
+          if (typeof partner === "string") confirmedPartner = partner;
+        }
         if (action[1] === "CANCEL_TRADE") cancelled = true;
         break;
       }

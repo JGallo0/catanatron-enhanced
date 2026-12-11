@@ -17,10 +17,11 @@ import "./OpenLobbyModal.scss";
 type LobbyFilter = "all" | "open" | "saved" | "mine";
 
 export type OpenLobbyModalProps = {
+  republicaBots?: typeof import("../../config/republicaBotCatalog");
   open: boolean;
   onClose: () => void;
   rooms: RoomState[];
-  onJoinRoom: (roomCode: string) => void;
+  onJoinRoom: (roomCode: string) => Promise<void> | void;
   onOpenMatch: (gameId: string, myColor: Color | null) => void;
   onCreateRoomClick: () => void;
   onRefresh: () => void;
@@ -29,6 +30,7 @@ export type OpenLobbyModalProps = {
 };
 
 export default function OpenLobbyModal({
+  republicaBots,
   open,
   onClose,
   rooms,
@@ -49,6 +51,7 @@ export default function OpenLobbyModal({
   );
   const [closingCode, setClosingCode] = useState<string | null>(null);
   const [actionError, setActionError] = useState("");
+  const [joining, setJoining] = useState(false);
 
   useEffect(() => {
     if (!open) {
@@ -86,9 +89,20 @@ export default function OpenLobbyModal({
 
   const cleanCode = joinCodeInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
 
-  const handleJoinByCode = () => {
-    if (cleanCode.length >= 4) {
-      onJoinRoom(cleanCode);
+  const handleJoinRoom = async (roomCode: string) => {
+    if (joining || roomCode.length < 4) return;
+    setJoining(true);
+    setActionError("");
+    try {
+      await onJoinRoom(roomCode);
+    } catch (error: any) {
+      setActionError(
+        error?.response?.data?.description ||
+          error?.message ||
+          t("Não foi possível abrir a sala.", "Could not open the room.")
+      );
+    } finally {
+      setJoining(false);
     }
   };
 
@@ -101,7 +115,7 @@ export default function OpenLobbyModal({
       PaperProps={{ className: "catan-modal-paper open-lobby-paper" }}
     >
       <DialogTitle className="open-lobby-header">
-        <span>🧭 {t("Salas Abertas & Lobby Online", "Open Lobbies & Online Rooms")}</span>
+        <span>🧭 {republicaBots ? "Salas da República" : t("Salas Abertas & Lobby Online", "Open Lobbies & Online Rooms")}</span>
         <div className="open-lobby-header__right">
           <Button
             size="small"
@@ -130,7 +144,7 @@ export default function OpenLobbyModal({
             value={joinCodeInput}
             onChange={(e) => setJoinCodeInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") handleJoinByCode();
+              if (e.key === "Enter") void handleJoinRoom(cleanCode);
             }}
             placeholder={t("Código da sala (ex: K7M4P9)", "Room code (e.g. K7M4P9)")}
             maxLength={10}
@@ -138,8 +152,8 @@ export default function OpenLobbyModal({
           <Button
             variant="outlined"
             className="open-lobby-code-btn"
-            disabled={cleanCode.length < 4}
-            onClick={handleJoinByCode}
+            disabled={joining || cleanCode.length < 4}
+            onClick={() => void handleJoinRoom(cleanCode)}
           >
             {t("Entrar com Código", "Join with Code")}
           </Button>
@@ -267,12 +281,12 @@ export default function OpenLobbyModal({
                         const palette = colorMeta[seat.color];
                         const isOpen = !seat.is_bot && !seat.claimed;
                         const displayName = seat.is_bot
-                          ? isOfficialBotName(seat.player_name)
+                          ? (republicaBots?.isOfficialBotName ?? isOfficialBotName)(seat.player_name)
                             ? seat.player_name
-                            : pickBotNameDeterministic(seatIdx)
+                            : (republicaBots?.pickBotNameDeterministic ?? pickBotNameDeterministic)(seatIdx)
                           : localizeSeatLabel(seat.player_name, language);
                         const avatarProps = !isOpen
-                          ? resolveSeatAvatarProps({
+                          ? (republicaBots?.resolveSeatAvatarProps ?? resolveSeatAvatarProps)({
                               color: seat.color,
                               isBot: seat.is_bot,
                               seatIndex: seatIdx,
@@ -443,7 +457,7 @@ export default function OpenLobbyModal({
                           if (room.status === "IN_PROGRESS" && room.game_id) {
                             onOpenMatch(room.game_id, room.my_color);
                           } else {
-                            onJoinRoom(room.room_code);
+                            void handleJoinRoom(room.room_code);
                           }
                         }}
                       >

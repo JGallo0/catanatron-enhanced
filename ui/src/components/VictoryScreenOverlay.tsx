@@ -301,6 +301,7 @@ export default function VictoryScreenOverlay({
             : !isBot && activeHumans.length === 1);
 
       const resolvedSeatAvatar = resolveSeatAvatarProps({
+        edition: gameState.edition,
         color,
         isBot,
         isTakenOver,
@@ -401,7 +402,9 @@ export default function VictoryScreenOverlay({
     [rankedPlayers, mySeatColor]
   );
   const effectiveMySeatColor = mySeatColor ?? localPlayerEntry?.color ?? null;
-  const resolvedStageKey = stageId || gameState.room_code || null;
+  const resolvedStageKey = gameState.edition === "republica"
+    ? null
+    : stageId || gameState.room_code || null;
   const victoryStageTopic =
     resolvedStageKey && !resolvedStageKey.startsWith("local")
       ? `stage:victory:${resolvedStageKey.toUpperCase()}`

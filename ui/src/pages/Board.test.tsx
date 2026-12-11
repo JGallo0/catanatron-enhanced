@@ -1,8 +1,31 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { expect, test } from "vitest";
 
 import { makeGameState } from "../test/fixtures";
 import Board from "./Board";
+
+test("dá à partida privada a mesa da República e preserva o mar na Ilha", async () => {
+  const props = {
+    width: 1200,
+    height: 900,
+    buildOnNodeClick: () => () => undefined,
+    buildOnEdgeClick: () => () => undefined,
+    handleTileClick: () => undefined,
+    replayMode: false,
+    isMobile: false,
+    show: true,
+    isMovingRobber: false,
+  };
+  const view = render(<Board {...props} gameState={makeGameState()} />);
+  expect(view.container.querySelector(".board__seascape-underlay")).toBeInTheDocument();
+  expect(view.container.querySelector(".republic-table")).not.toBeInTheDocument();
+
+  view.rerender(<Board {...props} gameState={{ ...makeGameState(), edition: "republica" }} />);
+  await waitFor(() => expect(view.container.querySelector(".republic-table")).toBeInTheDocument());
+  expect(view.container.querySelector(".board__seascape-underlay")).not.toBeInTheDocument();
+  expect(view.container.querySelectorAll(".tile")).toHaveLength(3);
+  view.unmount();
+});
 
 test("waits for the dice to stop before highlighting producing numbers", () => {
   const gameState = makeGameState({ robber_coordinate: [9, -9, 0], action_records: [[["BLUE", "ROLL", null], [5, 6]]] });

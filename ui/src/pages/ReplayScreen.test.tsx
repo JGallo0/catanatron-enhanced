@@ -79,3 +79,22 @@ test("loads the latest replay boundary and navigates persisted states", async ()
     expect(screen.getByText("Jogada: 1 / 12")).toBeInTheDocument();
   });
 });
+
+test("identifica a República pela edição salva no replay", async () => {
+  vi.mocked(getState).mockImplementation(async (_gameId, index) =>
+    makeGameState({ edition: "republica", state_index: index === "latest" ? 3 : Number(index) })
+  );
+  renderReplayScreen();
+
+  expect(await screen.findByRole("heading", { name: "Mesa da República" })).toBeInTheDocument();
+});
+
+test("mostra o erro da API sem exibir o tabuleiro privado", async () => {
+  vi.mocked(getState).mockRejectedValue({
+    response: { status: 404, data: { description: "Partida não encontrada." } },
+  });
+  renderReplayScreen();
+
+  expect(await screen.findByRole("alert")).toHaveTextContent("Partida não encontrada.");
+  expect(screen.queryByTestId("board")).not.toBeInTheDocument();
+});

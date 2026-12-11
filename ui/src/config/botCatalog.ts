@@ -433,7 +433,7 @@ export function isTakenOverSeat(
 export function resolvePlayerDisplayName(
   gameState: Pick<
     GameState,
-    "colors" | "bot_colors" | "seat_names" | "taken_over_colors" | "seat_takeover"
+    "colors" | "bot_colors" | "seat_names" | "taken_over_colors" | "seat_takeover" | "edition"
   >,
   color: Color,
   fallbackColorLabel: string
@@ -445,6 +445,7 @@ export function resolvePlayerDisplayName(
     return raw || (orig ? `${orig} (Bot)` : `${fallbackColorLabel} (Bot)`);
   }
   if (isBot) {
+    if (gameState.edition === "republica" && raw) return raw;
     return resolveBotDisplayName(gameState, color);
   }
   if (raw && !LEGACY_COLOR_NAME_RE.test(raw)) {
@@ -454,6 +455,7 @@ export function resolvePlayerDisplayName(
 }
 
 export function resolveSeatAvatarProps(options: {
+  edition?: GameState["edition"];
   color: Color;
   isBot: boolean;
   isTakenOver?: boolean;
@@ -503,10 +505,17 @@ export function resolveSeatAvatarProps(options: {
   }
 
   if (isBot || seatAvatar?.seat_kind === "BOT") {
+    const metaCfg = sanitizeAvatarConfig(seatAvatar?.avatar_config);
+    if (options.edition === "republica") {
+      return {
+        config: Object.keys(metaCfg).length > 0 ? metaCfg : undefined,
+        username: seatName || color,
+        isCustomUserOrGuest: false,
+      };
+    }
     const botName = isOfficialBotName(seatName)
       ? seatName
       : pickBotNameDeterministic(seatIndex);
-    const metaCfg = sanitizeAvatarConfig(seatAvatar?.avatar_config);
     return {
       config:
         Object.keys(metaCfg).length > 0

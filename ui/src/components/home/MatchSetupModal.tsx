@@ -20,11 +20,12 @@ import {
   type BotDifficulty,
   type BotSpeed,
   type DiceMode,
+  type Edition,
   type MapTemplate,
   type PlayerAccount,
   type PlayerEntry,
 } from "../../utils/apiClient";
-import type { Color, LeagueSummary } from "../../utils/api.types";
+import type { AvatarConfig, Color, LeagueSummary } from "../../utils/api.types";
 import {
   BOT_AVATAR_PROFILES,
   formatBotDifficultyLabel,
@@ -38,7 +39,6 @@ import {
   OFFICIAL_BOT_NAMES,
   OPEN_SEAT_LABEL,
   playerKeyForDifficulty,
-  type OfficialBotName,
 } from "../../config/botCatalog";
 import { getPlayerColorMeta } from "../../config/assetRegistry";
 import { localizeGuestDisplayName } from "../../config/avatarCatalog";
@@ -56,6 +56,8 @@ const PLAYER_COLORS = ["RED", "BLUE", "ORANGE", "WHITE"] as const;
 export type MatchSetupMode = "solo" | "room" | null;
 
 export type MatchSetupModalProps = {
+  edition?: Edition;
+  republicaBots?: typeof import("../../config/republicaBotCatalog");
   mode: MatchSetupMode;
   onClose: () => void;
   availablePlayers?: PlayerEntry[];
@@ -65,25 +67,28 @@ export type MatchSetupModalProps = {
   onRoomCreated: (roomCode: string) => void;
 };
 
-type SeatSelection = "HOST" | "OPEN" | `BOT:${OfficialBotName}`;
+type SeatSelection = "HOST" | "OPEN" | `BOT:${string}`;
 
-function defaultSeatsForMode(mode: MatchSetupMode): SeatSelection[] {
+function defaultSeatsForMode(mode: MatchSetupMode, botNames: readonly string[]): SeatSelection[] {
+  const [first, second, third] = botNames;
   return mode === "room"
-    ? ["HOST", "OPEN", "BOT:Creitu", "BOT:Felire"]
-    : ["HOST", "BOT:Creitu", "BOT:Felire", "BOT:Guiri"];
+    ? ["HOST", "OPEN", `BOT:${first}`, `BOT:${second}`]
+    : ["HOST", `BOT:${first}`, `BOT:${second}`, `BOT:${third}`];
 }
 
-function nextUnusedBot(seats: SeatSelection[], excludeIdx = -1): OfficialBotName {
+function nextUnusedBot(seats: SeatSelection[], botNames: readonly string[], excludeIdx = -1): string {
   const used = new Set<string>();
   seats.forEach((s, idx) => {
     if (idx !== excludeIdx && s.startsWith("BOT:")) {
       used.add(s.slice(4));
     }
   });
-  return OFFICIAL_BOT_NAMES.find((name) => !used.has(name)) ?? OFFICIAL_BOT_NAMES[0];
+  return botNames.find((name) => !used.has(name)) ?? botNames[0];
 }
 
 export default function MatchSetupModal({
+  edition = "ilha",
+  republicaBots,
   mode,
   onClose,
   defaultHostName,
@@ -92,6 +97,10 @@ export default function MatchSetupModal({
   onRoomCreated,
 }: MatchSetupModalProps) {
   const { language, t } = useLanguage();
+  const isRepublica = edition === "republica";
+  const botNames = republicaBots?.OFFICIAL_BOT_NAMES ?? OFFICIAL_BOT_NAMES;
+  const botAvatars: Readonly<Record<string, AvatarConfig>> =
+    republicaBots?.BOT_AVATAR_PROFILES ?? BOT_AVATAR_PROFILES;
   const colorMeta = getPlayerColorMeta(language);
   const mapTemplateOptions = getMapTemplateOptions(language);
   const botDifficultyOptions = getBotDifficultyOptions(language);
@@ -115,7 +124,7 @@ export default function MatchSetupModal({
     )
   );
   const [seats, setSeats] = useState<SeatSelection[]>(() =>
-    defaultSeatsForMode(mode)
+    defaultSeatsForMode(mode, botNames)
   );
   const { skin: pieceSkin, setSkin: setPieceSkin } = usePieceSkin();
   const { skin: boardSkin, changeSkin: setBoardSkin, skins: boardSkins } = useBoardSkin();
@@ -129,7 +138,7 @@ export default function MatchSetupModal({
 
   const playableLeagues = leagues.filter((lg) => lg.can_play);
   const activeLeague =
-    roomRankingMode === "league"
+    !isRepublica && roomRankingMode === "league"
       ? playableLeagues.find((lg) => lg.id === selectedLeagueId) ?? null
       : null;
 
@@ -147,7 +156,7 @@ export default function MatchSetupModal({
         if (candidate && !next.includes(candidate)) {
           next.push(candidate);
         } else {
-          next.push(`BOT:${nextUnusedBot(next)}`);
+          next.push(`BOT:${nextUnusedBot(next, botNames)}`);
         }
       }
       return next;
@@ -158,17 +167,17 @@ export default function MatchSetupModal({
     if (!mode) return;
     setErrorMsg("");
     setSubmitting(false);
-    setSeats(defaultSeatsForMode(mode));
+    setSeats(defaultSeatsForMode(mode, botNames));
     setBotDifficulty("medium");
     setBotSpeed(mode === "solo" ? getSavedGameSpeed() : "normal");
     setDiceMode("random");
     setFriendlyRobber(false);
     setRoomRankingMode("general");
     setSelectedLeagueId("");
-  }, [mode]);
+  }, [mode, botNames]);
 
   useEffect(() => {
-    if (mode !== "room" || !account?.username) {
+    if (isRepublica || mode !== "room" || !account?.username) {
       setLeagues([]);
       return;
     }
@@ -191,7 +200,7 @@ export default function MatchSetupModal({
     return () => {
       cancelled = true;
     };
-  }, [mode, account?.username]);
+  }, [mode, account?.username, isRepublica]);
 
   useEffect(() => {
     if (!mode) return;
@@ -226,13 +235,13 @@ export default function MatchSetupModal({
 
       if (value === "HOST") {
         const oldHostIdx = current.indexOf("HOST");
-        return current.map((s, idx) => {
+        return current.map<SeatSelection>((s, idx) => {
           if (idx === index) return "HOST";
           if (idx === oldHostIdx) {
             if (currentSeat.startsWith("BOT:")) return currentSeat;
             return mode === "room"
               ? "OPEN"
-              : (`BOT:${nextUnusedBot(current, idx)}` as SeatSelection);
+              : `BOT:${nextUnusedBot(current, botNames, idx)}`;
           }
           return s;
         });
@@ -275,7 +284,7 @@ export default function MatchSetupModal({
   const handleAddPlayer = () => {
     setSeats((current) => {
       if (current.length >= 4) return current;
-      const bot = nextUnusedBot(current);
+      const bot = nextUnusedBot(current, botNames);
       return [...current, `BOT:${bot}`];
     });
   };
@@ -288,7 +297,7 @@ export default function MatchSetupModal({
   };
 
   const handleSubmit = async () => {
-    if (!mode) return;
+    if (!mode || (isRepublica && !republicaBots)) return;
     setSubmitting(true);
     setErrorMsg("");
     try {
@@ -314,6 +323,7 @@ export default function MatchSetupModal({
           seatNamesList,
           hostName: cleanName,
           hostSeatIndex: hostIdx,
+          ...(isRepublica ? { edition } : {}),
         });
         if (!getSavedGameSeat(gameId)) {
           const defaultSeatColor: Color =
@@ -351,10 +361,12 @@ export default function MatchSetupModal({
           };
         });
 
-        if (activeLeague) {
-          localStorage.setItem("catan_last_room_league_id", activeLeague.id);
-        } else {
-          localStorage.removeItem("catan_last_room_league_id");
+        if (!isRepublica) {
+          if (activeLeague) {
+            localStorage.setItem("catan_last_room_league_id", activeLeague.id);
+          } else {
+            localStorage.removeItem("catan_last_room_league_id");
+          }
         }
         const res = await createRoom({
           hostName: cleanName,
@@ -370,6 +382,7 @@ export default function MatchSetupModal({
           ...(activeLeague ? { leagueId: activeLeague.id } : {}),
           ...(roomRankingMode === "friendly" ? { isFriendly: true } : {}),
           token: account?.auth_token,
+          ...(isRepublica ? { edition } : {}),
         });
         localStorage.setItem(
           `catan_room_token_${res.room_code.toUpperCase()}`,
@@ -454,14 +467,14 @@ export default function MatchSetupModal({
           >
             <div className="match-setup-group__header">
               <span className="match-setup-inline-title">
-                {t("Modo de Ranking / Liga", "Ranking / League Mode")}
+                {isRepublica ? "Modo de classificação" : t("Modo de Ranking / Liga", "Ranking / League Mode")}
               </span>
               <strong>
                 {activeLeague
                   ? `🏆 ${activeLeague.name}`
                   : roomRankingMode === "friendly"
                     ? t("🤝 Amistosa (Sem Ranking)", "🤝 Friendly (Unranked)")
-                    : t("🌍 Ranking Geral", "🌍 Global Ranking")}
+                    : isRepublica ? "🏆 Ranking da República" : t("🌍 Ranking Geral", "🌍 Global Ranking")}
               </strong>
             </div>
 
@@ -482,9 +495,9 @@ export default function MatchSetupModal({
                 }`}
                 data-testid="room-mode-general"
               >
-                🌍 {t("Ranking Geral", "Global Ranking")}
+                {isRepublica ? "🏆 Ranking da República" : t("🌍 Ranking Geral", "🌍 Global Ranking")}
               </Button>
-              <Button
+              {!isRepublica && <Button
                 variant="contained"
                 aria-pressed={roomRankingMode === "league"}
                 disabled={playableLeagues.length === 0}
@@ -504,7 +517,7 @@ export default function MatchSetupModal({
                 data-testid="room-mode-league"
               >
                 🏆 {t("Partida de Liga", "League Match")}
-              </Button>
+              </Button>}
               <Button
                 variant="contained"
                 aria-pressed={roomRankingMode === "friendly"}
@@ -521,7 +534,7 @@ export default function MatchSetupModal({
               </Button>
             </div>
 
-            {roomRankingMode === "league" && playableLeagues.length > 0 && (
+            {!isRepublica && roomRankingMode === "league" && playableLeagues.length > 0 && (
               <div className="match-setup-league-picker">
                 <div className="match-setup-league-pills">
                   {playableLeagues.map((lg) => (
@@ -556,14 +569,14 @@ export default function MatchSetupModal({
             {roomRankingMode === "friendly" && (
               <p className="match-setup-league-note match-setup-league-note--friendly">
                 🤝{" "}
-                {t(
+                {isRepublica ? "Partida amistosa da República, sem pontos no ranking." : t(
                   "Partida amistosa: não contabiliza pontos, vitórias nem títulos no Ranking Geral ou em qualquer Liga.",
                   "Friendly match: does not count points, wins, or titles in the Global Ranking or any League."
                 )}
               </p>
             )}
 
-            {account && playableLeagues.length === 0 && (
+            {!isRepublica && account && playableLeagues.length === 0 && (
               <p className="match-setup-league-note">
                 ℹ️{" "}
                 {t(
@@ -876,7 +889,7 @@ export default function MatchSetupModal({
           </div>
         </div>
 
-        <div className="match-setup-group">
+        {!isRepublica && <div className="match-setup-group">
           <div className="match-setup-group__header">
             <span>{t("Estilo do Tabuleiro", "Board Style")}</span>
           </div>
@@ -899,7 +912,7 @@ export default function MatchSetupModal({
               </Button>
             ))}
           </div>
-        </div>
+        </div>}
 
         <div className="match-setup-group">
           <div className="match-setup-group__header">
@@ -972,7 +985,7 @@ export default function MatchSetupModal({
               const canRemove = seats.length > 2 && !isHostSeat;
               const displaySeatValue =
                 !isRoom && seat === "OPEN"
-                  ? (`BOT:${nextUnusedBot(seats, index)}` as SeatSelection)
+                  ? (`BOT:${nextUnusedBot(seats, botNames, index)}` as SeatSelection)
                   : seat;
               return (
                 <div className="match-setup-player-row" key={`${colorKey}-${index}`}>
@@ -1012,7 +1025,7 @@ export default function MatchSetupModal({
                         </span>
                       </MenuItem>
                     )}
-                    {OFFICIAL_BOT_NAMES.map((botName) => {
+                    {botNames.map((botName) => {
                       const botVal = `BOT:${botName}` as SeatSelection;
                       const takenElsewhere = seats.some(
                         (other, otherIdx) => otherIdx !== index && other === botVal
@@ -1025,7 +1038,7 @@ export default function MatchSetupModal({
                         >
                           <span className="match-setup-select-option">
                             <PlayerAvatar
-                              config={BOT_AVATAR_PROFILES[botName]}
+                              config={botAvatars[botName]}
                               username={botName}
                               size={22}
                             />
@@ -1078,7 +1091,7 @@ export default function MatchSetupModal({
           className={
             isRoom ? "match-setup-submit-btn--room" : "match-setup-submit-btn--solo"
           }
-          disabled={submitting}
+          disabled={submitting || (isRepublica && !republicaBots)}
           onClick={handleSubmit}
         >
           {submitting

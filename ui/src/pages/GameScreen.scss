@@ -49,6 +49,14 @@ main.catan-game-screen {
   width: 100%;
   overflow: hidden;
 
+  &--republica {
+    background: #20130e;
+
+    .tabletop-dice-stage__felt-ring {
+      display: none;
+    }
+  }
+
   .board-container,
   .loader {
     position: absolute;

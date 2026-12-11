@@ -115,33 +115,43 @@ export function localizeTaunt(
 }
 
 export function getTauntCatalog(
-  lang: AppLanguage = getCurrentLanguage()
+  lang: AppLanguage = getCurrentLanguage(),
+  catalog = TAUNT_CATALOG
 ): TauntDefinition[] {
-  return TAUNT_CATALOG.map((item) => localizeTaunt(item, lang));
+  return catalog.map((item) => localizeTaunt(item, lang));
+}
+
+function findTaunt(id: string, catalog: TauntDefinition[]) {
+  return catalog === TAUNT_CATALOG
+    ? TAUNT_BY_ID.get(id)
+    : catalog.find((taunt) => taunt.id === id);
 }
 
 export function getTauntById(
   id: string,
-  lang: AppLanguage = getCurrentLanguage()
+  lang: AppLanguage = getCurrentLanguage(),
+  catalog = TAUNT_CATALOG
 ): TauntDefinition | null {
-  const found = TAUNT_BY_ID.get(id);
+  const found = findTaunt(id, catalog);
   return found ? localizeTaunt(found, lang) : null;
 }
 
-export function encodeTauntBody(tauntId: string): string {
-  const def = TAUNT_BY_ID.get(tauntId) ?? TAUNT_CATALOG[0];
+export function encodeTauntBody(tauntId: string, catalog = TAUNT_CATALOG): string {
+  const def = findTaunt(tauntId, catalog) ?? catalog[0];
+  if (!def) return "";
   return `[TAUNT:${def.id}] ${def.bubbleText}`;
 }
 
 export function parseTauntMessage(
   body: string,
   kind?: string,
-  lang: AppLanguage = getCurrentLanguage()
+  lang: AppLanguage = getCurrentLanguage(),
+  catalog = TAUNT_CATALOG
 ): { taunt: TauntDefinition | null; displayText: string } {
   const trimmed = (body || "").trim();
   const match = /^\[TAUNT:([a-z0-9_]+)\]\s*(.*)$/i.exec(trimmed);
   if (match) {
-    const raw = TAUNT_BY_ID.get(match[1].toLowerCase()) ?? null;
+    const raw = findTaunt(match[1].toLowerCase(), catalog) ?? null;
     const found = raw ? localizeTaunt(raw, lang) : null;
     const clean =
       lang === "en" && found
@@ -151,7 +161,7 @@ export function parseTauntMessage(
   }
   if (kind === "TAUNT") {
     const rawMatch =
-      TAUNT_CATALOG.find(
+      catalog.find(
         (t) =>
           t.bubbleText === trimmed ||
           t.label === trimmed ||

@@ -245,6 +245,7 @@ function computeSeatStats(
           originalUsername === savedAcct.username
         : !isBot && humanColors.length === 1);
   const resolvedAvatar = resolveSeatAvatarProps({
+    edition: gameState.edition,
     color,
     isBot,
     isTakenOver,

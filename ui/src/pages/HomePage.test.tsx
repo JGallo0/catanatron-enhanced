@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitForElementToBeRemoved } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, waitForElementToBeRemoved } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import HomePage from "./HomePage";
@@ -102,6 +102,46 @@ describe("HomePage A2 Stage", () => {
     gameAudio.musicMuted = false;
     gameAudio.lobbyPlaying = false;
     gameAudio.effects = 80;
+  });
+
+  test("mostra a República após confirmar o convite no servidor e abre a lista privada", async () => {
+    const user = userEvent.setup();
+    const invitedAccount = { ...loggedAccount, can_access_republica: true };
+    vi.mocked(getSavedAccount).mockReturnValue(invitedAccount);
+    vi.mocked(fetchCurrentAccount).mockResolvedValue(invitedAccount);
+
+    render(
+      <MemoryRouter>
+        <Routes>
+          <Route path="/" element={<HomePage key="ilha" />} />
+          <Route path="/republica" element={<HomePage key="republica" edition="republica" />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(screen.queryByRole("link", { name: "Entrar na República" })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("link", { name: "Entrar na República" }));
+    expect(await screen.findByRole("heading", { name: "Mesa da República" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Voltar para a Ilha" })).toHaveAttribute("href", "/");
+    expect(fetchCurrentAccount).toHaveBeenCalledWith({ requireOnline: true });
+    await waitFor(() => expect(listActiveRooms).toHaveBeenCalledWith(invitedAccount.auth_token, "republica"));
+  });
+
+  test("recusa acesso direto quando só o cache diz que a conta foi convidada", async () => {
+    vi.mocked(getSavedAccount).mockReturnValue({ ...loggedAccount, can_access_republica: true });
+    vi.mocked(fetchCurrentAccount).mockResolvedValue({ ...loggedAccount, can_access_republica: false });
+
+    render(
+      <MemoryRouter initialEntries={["/republica"]}>
+        <Routes>
+          <Route path="/republica" element={<HomePage edition="republica" />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText("A República é reservada a contas convidadas.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Criar Sala Online/i })).not.toBeInTheDocument();
+    expect(listActiveRooms).not.toHaveBeenCalled();
   });
 
   test("displays logged-in avatar, frame label, and live #rank in A2 symmetric header without setup-card", async () => {

@@ -161,6 +161,7 @@ export default function TradeModal({
           name,
           cardCount: getOpponentResourceCount(gameState, color),
           avatarProps: resolveSeatAvatarProps({
+            edition: gameState.edition,
             color,
             isBot,
             seatIndex,

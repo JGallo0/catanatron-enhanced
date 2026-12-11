@@ -6,6 +6,7 @@ import { OFFICIAL_BOT_NAMES } from "../config/botCatalog";
 import {
   closeRoom,
   createGame,
+  createRoom,
   fetchCurrentAccount,
   getLeaderboard,
   getMatchHistory,
@@ -15,6 +16,7 @@ import {
   getSavedAccount,
   leaveRoom,
   listActiveRooms,
+  listLeagues,
   loginAccount,
   logoutAccount,
   registerAccount,
@@ -41,6 +43,149 @@ import {
   localUpdateProfile,
   localUpdateRoom,
 } from "./localEngine";
+
+describe("acesso à República pela API", () => {
+  const account = {
+    username: "jogador",
+    display_name: "Jogador",
+    auth_token: "sessao-google",
+    can_access_republica: true,
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    saveAccount(account);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  test("só confirma o convite com uma resposta atual do servidor", async () => {
+    const read = vi.spyOn(axios, "get");
+    read.mockRejectedValueOnce(new Error("Sem conexão"));
+    read.mockResolvedValueOnce({ data: { username: "jogador" } });
+    read.mockResolvedValueOnce({ data: account });
+
+    expect(await fetchCurrentAccount({ requireOnline: true })).toBeNull();
+    expect((await fetchCurrentAccount({ requireOnline: true }))?.can_access_republica).toBe(false);
+    expect((await fetchCurrentAccount({ requireOnline: true }))?.can_access_republica).toBe(true);
+  });
+
+  test("descarta a permissão da conta anterior se a sessão mudar durante a consulta", async () => {
+    const otherAccount = {
+      username: "outro",
+      display_name: "Outro",
+      auth_token: "outra-sessao",
+    };
+    vi.spyOn(axios, "get").mockImplementationOnce(async () => {
+      saveAccount(otherAccount);
+      return { data: account };
+    });
+
+    expect(await fetchCurrentAccount({ requireOnline: true })).toBeNull();
+    expect(getSavedAccount()).toEqual(otherAccount);
+  });
+
+  test("envia a edição nas salas, no ranking e no histórico sem recorrer aos dados da Ilha", async () => {
+    const denied = { response: { status: 403, data: { description: "Convite necessário" } } };
+    const read = vi.spyOn(axios, "get").mockRejectedValue(denied);
+
+    await expect(listActiveRooms(account.auth_token, "republica")).rejects.toBe(denied);
+    await expect(getLeaderboard(undefined, undefined, "republica")).rejects.toBe(denied);
+    await expect(getMatchHistory(undefined, undefined, undefined, "republica")).rejects.toBe(denied);
+
+    expect(read).toHaveBeenCalledWith(expect.stringContaining("/api/rooms"), {
+      params: { edition: "republica" },
+      headers: { Authorization: "Bearer sessao-google" },
+    });
+    for (const endpoint of ["/api/leaderboard", "/api/matches"]) {
+      expect(read).toHaveBeenCalledWith(expect.stringContaining(endpoint), {
+        params: { edition: "republica" },
+        headers: { Authorization: "Bearer sessao-google" },
+      });
+    }
+  });
+
+  test("evita criar uma partida local se a sala ou partida privada falhar", async () => {
+    const error = new Error("API indisponível");
+    const post = vi.spyOn(axios, "post").mockRejectedValue(error);
+    const options = {
+      edition: "republica" as const,
+      players: ["HUMAN", "CATANATRON"],
+      hostName: "Jogador",
+      mapTemplate: "BASE" as const,
+      vpsToWin: 10,
+      discardLimit: 7,
+      friendlyRobber: false,
+    };
+
+    await expect(createGame(options)).rejects.toBe(error);
+    await expect(createRoom(options)).rejects.toBe(error);
+    for (const endpoint of ["/api/games", "/api/rooms"]) {
+      expect(post).toHaveBeenCalledWith(
+        expect.stringContaining(endpoint),
+        expect.objectContaining({ edition: "republica" }),
+        { headers: { Authorization: "Bearer sessao-google" } }
+      );
+    }
+  });
+
+  test("lê uma partida salva com a sessão Google atual", async () => {
+    const read = vi.spyOn(axios, "get").mockResolvedValueOnce({
+      data: { tiles: [], edition: "republica" },
+    });
+
+    expect((await getState("partida-privada", 2)).edition).toBe("republica");
+    expect(read).toHaveBeenCalledWith(expect.stringContaining("/states/2"), {
+      params: {},
+      headers: { Authorization: "Bearer sessao-google" },
+    });
+  });
+
+  test("consulta o arquivo pela sessão atual e reconhece o limite histórico", async () => {
+    const archiveScope = "republica-archive";
+    const archiveCutoff = 1770000000;
+    const read = vi.spyOn(axios, "get")
+      .mockResolvedValueOnce({ data: { archive_cutoff: archiveCutoff, wins_humans: [] } })
+      .mockResolvedValueOnce({ data: { archive_cutoff: archiveCutoff, matches: [] } })
+      .mockResolvedValueOnce({ data: { archive_cutoff: archiveCutoff, leagues: [] } });
+
+    const ranking = await getLeaderboard("all", "liga-legada", archiveScope);
+    expect(ranking.archive_cutoff).toBe(archiveCutoff);
+    expect(ranking.is_offline_fallback).toBe(false);
+    await getMatchHistory("jogador", "all", "liga-legada", archiveScope);
+    await listLeagues(archiveScope);
+
+    const headers = { Authorization: "Bearer sessao-google" };
+    expect(read).toHaveBeenCalledWith(expect.stringContaining("/api/leaderboard"), {
+      params: { archive: "republica", season: "all", league_id: "liga-legada" }, headers,
+    });
+    expect(read).toHaveBeenCalledWith(expect.stringContaining("/api/matches"), {
+      params: { archive: "republica", limit: "100", season: "all", username: "jogador", league_id: "liga-legada" }, headers,
+    });
+    expect(read).toHaveBeenCalledWith(expect.stringContaining("/api/leagues"), {
+      params: { archive: "republica" }, headers,
+    });
+  });
+
+  test("recusa respostas públicas ou indisponíveis ao consultar o arquivo", async () => {
+    const archiveScope = "republica-archive";
+    const unavailable = new Error("Servidor indisponível");
+    const read = vi.spyOn(axios, "get")
+      .mockResolvedValueOnce({ data: { wins_humans: [] } })
+      .mockResolvedValueOnce({ data: { matches: [] } })
+      .mockResolvedValueOnce({ data: { leagues: [] } })
+      .mockRejectedValueOnce(unavailable);
+
+    await expect(getLeaderboard("all", null, archiveScope)).rejects.toThrow();
+    await expect(getMatchHistory(undefined, "all", null, archiveScope)).rejects.toThrow();
+    await expect(listLeagues(archiveScope)).rejects.toThrow();
+    await expect(getLeaderboard("all", null, archiveScope)).rejects.toBe(unavailable);
+    expect(read).toHaveBeenCalledTimes(4);
+  });
+});
 
 describe("local match history and leaderboard calculations", () => {
   beforeEach(() => {
