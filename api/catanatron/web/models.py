@@ -250,19 +250,20 @@ def pick_bot_names(
     return chosen
 
 
-def _load_avatars_by_username(usernames: list[str]) -> dict[str, dict]:
+def _user_avatar_config(user: "StoredUser", edition: str = ILHA) -> dict:
+    data = user.republica_avatar_json if edition == REPUBLICA else None
+    try:
+        return sanitize_avatar_config(json.loads(data or user.avatar_json or "{}"))
+    except (ValueError, TypeError):
+        return {}
+
+
+def _load_avatars_by_username(usernames: list[str], edition: str = ILHA) -> dict[str, dict]:
     clean = sorted({u for u in usernames if isinstance(u, str) and u})
     if not clean:
         return {}
     users = db.session.query(StoredUser).filter(StoredUser.username.in_(clean)).all()
-    by_user: dict[str, dict] = {}
-    for u in users:
-        try:
-            parsed = json.loads(u.avatar_json or "{}")
-        except Exception:
-            parsed = {}
-        by_user[u.username] = sanitize_avatar_config(parsed)
-    return by_user
+    return {user.username: _user_avatar_config(user, edition) for user in users}
 
 
 class StoredGame(Base):
@@ -334,6 +335,7 @@ class StoredUser(Base):
     google_sub = Column(String(64), unique=True, index=True, nullable=True)
     email = Column(String(255), index=True, nullable=True)
     avatar_json = Column(Text, nullable=False, default="{}")
+    republica_avatar_json = Column(Text, nullable=True)
     created_at = Column(Integer, nullable=False, default=lambda: int(time.time()))
 
 
@@ -1327,7 +1329,7 @@ def serialize_room(
         for s in seats
         if s.get("player_key") == "HUMAN" and s.get("username")
     ]
-    avatars = _load_avatars_by_username(user_names)
+    avatars = _load_avatars_by_username(user_names, edition)
 
     public_seats = []
     used_bot_names = {
@@ -1478,6 +1480,10 @@ def ensure_schema_columns(engine) -> None:
             alter_statements.append("ALTER TABLE users ADD COLUMN google_sub VARCHAR(64)")
         if "email" not in user_cols:
             alter_statements.append("ALTER TABLE users ADD COLUMN email VARCHAR(255)")
+        if "republica_avatar_json" not in user_cols:
+            alter_statements.append(
+                f"ALTER TABLE users ADD COLUMN {if_not_exists}republica_avatar_json TEXT"
+            )
         if "avatar_json" not in user_cols:
             alter_statements.append(
                 "ALTER TABLE users ADD COLUMN avatar_json TEXT DEFAULT '{}'"
@@ -2142,16 +2148,14 @@ def grant_user_entitlement(
 
 
 def serialize_user(user: StoredUser, stats: dict | None = None) -> dict:
-    try:
-        avatar_cfg = json.loads(user.avatar_json or "{}")
-    except Exception:
-        avatar_cfg = {}
+    republica_access = can_access_republica(user)
     payload = {
         "username": user.username,
         "display_name": user.display_name,
         "has_google": bool(user.google_sub),
-        "can_access_republica": can_access_republica(user),
-        "avatar_config": sanitize_avatar_config(avatar_cfg),
+        "can_access_republica": republica_access,
+        "avatar_config": _user_avatar_config(user),
+        "republica_avatar_config": _user_avatar_config(user, REPUBLICA) if republica_access else None,
         "entitlements": get_user_entitlements(user.username),
     }
     if stats is not None:
@@ -2215,16 +2219,16 @@ def authenticate_user(username: str, password: str) -> tuple[StoredUser, StoredS
 
 
 def update_user_profile(
-    user: StoredUser, display_name: str | None = None, avatar_config: dict | None = None
+    user: StoredUser,
+    display_name: str | None = None,
+    avatar_config: dict | None = None,
+    edition: str = ILHA,
 ) -> StoredUser:
     session = db.session
     if avatar_config is not None:
         if not isinstance(avatar_config, dict):
             abort(400, description="Configuração de avatar inválida.")
-        try:
-            existing_cfg = sanitize_avatar_config(json.loads(user.avatar_json or "{}"))
-        except Exception:
-            existing_cfg = {}
+        existing_cfg = _user_avatar_config(user, edition)
         incoming_cfg = sanitize_avatar_config(avatar_config)
         merged_cfg = {**existing_cfg, **incoming_cfg}
         if "colors" in existing_cfg or "colors" in incoming_cfg:
@@ -2237,26 +2241,29 @@ def update_user_profile(
         if "portraitSnapshot" in avatar_config and "portraitSnapshot" not in incoming_cfg:
             merged_cfg.pop("portraitSnapshot", None)
 
-        wins = get_user_stats(user.username)["wins"]
-        entitlements = set(get_user_entitlements(user.username))
-        locked = find_locked_avatar_items(
-            merged_cfg, wins=wins, entitlements=entitlements
-        )
-        if locked:
-            first = locked[0]
-            if first["tier"] == "earnable":
-                required = first["required_wins"]
-                msg = (
-                    f"Este item requer {required} vitória(s) no Ranking para ser "
-                    f"desbloqueado (você tem {wins})."
-                )
-            else:
-                msg = (
-                    "Este item é exclusivo VIP e requer desbloqueio na conta "
-                    "para ser equipado."
-                )
-            raise LockedAvatarItemsError(locked, msg)
-        user.avatar_json = json.dumps(merged_cfg)
+        if edition == REPUBLICA:
+            user.republica_avatar_json = json.dumps(merged_cfg)
+        else:
+            wins = get_user_stats(user.username)["wins"]
+            entitlements = set(get_user_entitlements(user.username))
+            locked = find_locked_avatar_items(
+                merged_cfg, wins=wins, entitlements=entitlements
+            )
+            if locked:
+                first = locked[0]
+                if first["tier"] == "earnable":
+                    required = first["required_wins"]
+                    msg = (
+                        f"Este item requer {required} vitória(s) no Ranking para ser "
+                        f"desbloqueado (você tem {wins})."
+                    )
+                else:
+                    msg = (
+                        "Este item é exclusivo VIP e requer desbloqueio na conta "
+                        "para ser equipado."
+                    )
+                raise LockedAvatarItemsError(locked, msg)
+            user.avatar_json = json.dumps(merged_cfg)
 
     if display_name is not None and str(display_name).strip():
         user.display_name = str(display_name).strip()[:32]
@@ -2404,12 +2411,7 @@ def build_seat_metadata_for_game(
                 else None
             )
             if idx == resolved_host_idx and auth_user is not None:
-                try:
-                    user_avatar = sanitize_avatar_config(
-                        json.loads(auth_user.avatar_json or "{}")
-                    )
-                except Exception:
-                    user_avatar = {}
+                user_avatar = _user_avatar_config(auth_user, edition)
                 by_color[color] = {
                     "color": color,
                     "seat_kind": "USER",
@@ -2655,20 +2657,34 @@ def record_completed_match(game: Game, session_param=None) -> StoredMatch | None
         return session.get(StoredMatch, game.id)
 
 
-def get_user_stats(username: str) -> dict:
+def get_user_stats(username: str, *, include_republica: bool = True) -> dict:
+    participant = StoredMatchParticipant
+    account_match = participant.username == username
+    if not include_republica:
+        account_match = and_(account_match, StoredMatch.edition == ILHA)
+    cutoff = republica_archive_cutoff() if include_republica else None
+    if cutoff is not None:
+        linked = _legacy_republica_account_names()
+        user = db.session.get(StoredUser, username) if username in linked.values() else None
+        if can_access_republica(user):
+            previous_names = [source for source, target in linked.items() if target == username]
+            account_match = or_(account_match, and_(
+                participant.username.in_(previous_names),
+                StoredMatch.edition == ILHA,
+                StoredMatch.finished_at <= cutoff,
+            ))
     rows = (
-        db.session.query(StoredMatchParticipant)
-        .join(StoredMatch, StoredMatch.game_id == StoredMatchParticipant.game_id)
-        .filter(
-            StoredMatchParticipant.username == username,
-            StoredMatchParticipant.seat_kind == "USER",
-            StoredMatch.edition == ILHA,
-            StoredMatch.is_ranked.is_(True),
-        )
+        db.session.query(participant.game_id, participant.username, participant.is_winner)
+        .join(StoredMatch, StoredMatch.game_id == participant.game_id)
+        .filter(account_match, participant.seat_kind == "USER", StoredMatch.is_ranked.is_(True))
+        .order_by((participant.username == username).desc(), participant.username, participant.color)
         .all()
     )
-    games_played = len(rows)
-    wins = sum(1 for r in rows if r.is_winner)
+    won_by_game = {}
+    for game_id, _, won in rows:
+        won_by_game.setdefault(game_id, won)
+    games_played = len(won_by_game)
+    wins = sum(won_by_game.values())
     losses = max(0, games_played - wins)
     win_rate = round((wins / games_played) * 100.0, 1) if games_played > 0 else 0.0
     return {
@@ -3237,6 +3253,17 @@ def validate_league_room_roster(league_id: str, seats: list[dict]) -> dict | Non
     }
 
 
+def _legacy_republica_account_names() -> dict[str, str]:
+    config = os.environ.get("REPUBLICA_LEGACY_ACCOUNTS", "")
+    usernames = {}
+    for pair in config.split(","):
+        source, _, target = pair.partition("=")
+        source, target = _normalize_username(source), _normalize_username(target)
+        if source and target and source != target:
+            usernames[source] = target
+    return usernames
+
+
 def _ranking_matches(edition: str, archive_cutoff: int | None, league_id: str | None):
     query = db.session.query(StoredMatch)
     config = os.environ.get("REPUBLICA_LEGACY_ACCOUNTS", "")
@@ -3251,12 +3278,7 @@ def _ranking_matches(edition: str, archive_cutoff: int | None, league_id: str | 
             query = query.filter(StoredMatch.finished_at <= archive_cutoff)
         return query, None, {}
 
-    usernames = {}
-    for pair in config.split(","):
-        source, _, target = pair.partition("=")
-        source, target = _normalize_username(source), _normalize_username(target)
-        if source and target and source != target:
-            usernames[source] = target
+    usernames = _legacy_republica_account_names()
     if not usernames:
         return query.filter(StoredMatch.edition == edition), None, {}
 
@@ -3390,10 +3412,7 @@ def get_leaderboard_bundle(
         if u.username in linked and u.username not in human_counts:
             continue
         stats = human_counts.get(u.username, _empty_ranking_bucket())
-        try:
-            avatar_cfg = sanitize_avatar_config(json.loads(u.avatar_json or "{}"))
-        except Exception:
-            avatar_cfg = {}
+        avatar_cfg = _user_avatar_config(u, edition)
         human_rows.append(
             _make_ranking_row(
                 entry_id=u.username,

@@ -103,8 +103,9 @@ def test_private_room_is_scoped_and_game_inherits_edition(client):
     assert client.post(f"{game_url}/actions", headers=disallowed).status_code == 404
 
 
-def test_history_rankings_and_profile_stats_stay_in_their_edition(app, client):
+def test_history_and_rankings_stay_in_their_edition_and_profile_counts_both(app, client):
     account, allowed = google_login(client, "dona@example.com")
+    _, visitor = google_login(client, "visitante@example.com")
     name = account["username"]
     with app.app_context():
         for edition, bot in (("ilha", "Guiri"), ("republica", "Cassão")):
@@ -128,7 +129,11 @@ def test_history_rankings_and_profile_stats_stay_in_their_edition(app, client):
     private_rank = client.get("/api/leaderboard?edition=republica&season=all", headers=allowed).get_json()
     assert all(entry["display_name"] != "Cassão" for entry in public_rank["wins_all"])
     assert any(entry["display_name"] == "Cassão" for entry in private_rank["wins_all"])
-    assert client.get("/api/auth/me", headers=allowed).get_json()["stats"]["wins"] == 1
+    assert client.get("/api/auth/me", headers=allowed).get_json()["stats"] == {
+        "wins": 2, "games_played": 2, "losses": 0, "win_rate": 100.0,
+    }
+    public_profile = client.get(f"/api/social/profiles/{name}", headers=visitor).get_json()
+    assert public_profile["stats"]["wins"] == 1
 
 
 @pytest.mark.parametrize("path", ("leaderboard", "matches", "leagues"))
@@ -222,9 +227,10 @@ def test_current_republica_continues_the_legacy_rank_under_google_accounts(app, 
             ("solo", "ilha", cutoff - 100, "joão", "pomba", 10, "Guire", "SOLO"),
             ("depois-na-ilha", "ilha", cutoff + 1, "joão", "pomba", 10, "Guiri", "MULTIPLAYER"),
             ("nova", "republica", cutoff + 2, name, "Jogador", 8, "Cassão", "MULTIPLAYER"),
+            ("amistosa", "republica", cutoff + 3, name, "Jogador", 10, "Cassão", "MULTIPLAYER"),
         ):
             db.session.add(StoredMatch(
-                game_id=game, edition=edition, mode=mode, map_template="BASE",
+                game_id=game, edition=edition, mode=mode, map_template="BASE", is_ranked=game != "amistosa",
                 winning_color="RED", winner_name=display, winner_username=user,
                 winner_is_bot=False, vps_to_win=10, num_turns=2, finished_at=at,
             ))
@@ -247,16 +253,23 @@ def test_current_republica_continues_the_legacy_rank_under_google_accounts(app, 
     assert people["angelim"]["games_played"] == 2
     assert (people[name]["wins"], people[name]["games_played"], people[name]["total_vp"]) == (2, 2, 18)
     assert people[name]["longest_road_titles"] == 2
+    profile = client.get("/api/auth/me", headers=allowed).get_json()
+    assert profile["stats"] == {
+        "wins": 3, "games_played": 3, "losses": 0, "win_rate": 100.0,
+    }
+    assert client.patch("/api/auth/profile", headers=allowed, json={
+        "avatar_config": {"frame": "silver"},
+    }).status_code == 200
     assert {row["display_name"] for row in rank["wins_all"] if row["is_bot"]} == {"Guire", "Cassão"}
     assert guest["username"] != name
     assert client.get(current).status_code == 401
 
     history = client.get(f"/api/matches?edition=republica&username={name}", headers=allowed).get_json()["matches"]
-    assert [match["game_id"] for match in history] == ["nova", "antiga", "solo"]
-    assert history[1]["winner_username"] == name
-    assert history[1]["winner_name"] == "Jogador"
-    assert history[1]["participants"][0]["username"] == name
-    assert history[1]["participants"][0]["display_name"] == "Jogador"
+    assert [match["game_id"] for match in history] == ["amistosa", "nova", "antiga", "solo"]
+    assert history[2]["winner_username"] == name
+    assert history[2]["winner_name"] == "Jogador"
+    assert history[2]["participants"][0]["username"] == name
+    assert history[2]["participants"][0]["display_name"] == "Jogador"
     old = client.get("/api/matches?archive=republica", headers=allowed).get_json()["matches"]
     assert old[0]["participants"][0]["username"] == "joão"
     public = client.get("/api/matches?season=all").get_json()["matches"]
@@ -294,3 +307,38 @@ def test_additive_upgrade_preserves_existing_room_game_and_result():
         assert tuple(room) == ("ISLE", "FINISHED", "ilha")
         assert tuple(game) == ("existing", 135, "ilha")
         assert tuple(match) == ("existing", "Ana", "league-orig", 1, "ilha")
+
+def test_republica_cosmetics_are_free_and_saved_separately(client):
+    account, invited = google_login(client, "dona@example.com")
+    _, outsider = google_login(client, "visitante@example.com")
+    profile = "/api/auth/profile"
+    avatar = {"frame": "vip_dragon", "mount": "imperial_griffin", "hat": "crown_gold"}
+    assert client.patch(profile, headers=outsider, json={
+        "edition": "republica", "avatar_config": avatar,
+    }).status_code == 403
+    assert client.patch(profile, headers=invited, json={
+        "avatar_config": avatar,
+    }).status_code == 403
+    saved = client.patch(profile, headers=invited, json={
+        "edition": "republica", "avatar_config": {**avatar, "mount_unlisted": "invalido"},
+    })
+    assert saved.status_code == 200
+    payload = saved.get_json()
+    assert payload["republica_avatar_config"] == avatar
+    assert payload["avatar_config"] == account["avatar_config"]
+    assert not payload["entitlements"]
+    assert client.get("/api/auth/me", headers=invited).get_json()["republica_avatar_config"] == avatar
+
+    rooms = client.post("/api/rooms", headers=invited, json={
+        "edition": "republica", "seats": [
+            {"player_key": "HUMAN"}, {"player_key": "W"},
+        ],
+    }).get_json()
+    user_seat = next(seat for seat in rooms["room"]["seats"] if seat.get("username") == account["username"])
+    assert user_seat["avatar_config"] == avatar
+
+    game = client.post("/api/games", headers=invited, json={
+        "edition": "republica", "players": ["HUMAN", "W"],
+    }).get_json()
+    state = client.get(f"/api/games/{game['game_id']}/states/latest", headers=invited).get_json()
+    assert any(seat.get("avatar_config") == avatar for seat in state["seat_avatars"].values())

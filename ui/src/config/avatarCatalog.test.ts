@@ -5,6 +5,7 @@ import {
   AVATAR_PRESETS,
   findLockedAvatarItems,
   getAvatarItemRequirement,
+  getProgressionFrame,
   isAvatarItemUnlocked,
   isValidHexColor,
   isValidPortraitSnapshot,
@@ -20,6 +21,12 @@ afterEach(() => {
 });
 
 describe("avatarCatalog", () => {
+  test.each([
+    [0, "wood"], [1, "bronze"], [2, "bronze"], [3, "silver"],
+    [4, "silver"], [5, "gold"], [9, "gold"], [10, "imperial"],
+  ])("determina o selo por %i vitórias", (wins, frame) => {
+    expect(getProgressionFrame(wins)).toBe(frame);
+  });
   test("preserves the selected simple background and its custom color", () => {
     const sanitized = sanitizeAvatarConfig({ background: "plain", colors: { background: "#294c71" } });
     const resolved = resolveAvatarConfig(sanitized, "marinheiro");

@@ -429,6 +429,29 @@ describe("AvatarStudioModal", () => {
     expect(wrapper).toHaveAttribute("data-camera-focus", "full");
   }, 20000);
 
+  test("permite equipar moldura e montaria gratuitas na República sem exibir preço", async () => {
+    const user = userEvent.setup();
+    const account = {
+      ...baseAccount,
+      can_access_republica: true,
+      stats: { wins: 0, losses: 0, games_played: 0, win_rate: 0 },
+    };
+    vi.mocked(updateProfile).mockResolvedValue(account);
+    render(<AvatarStudioModal open onClose={vi.fn()} account={account} edition="republica" />);
+
+    await user.click(screen.getByRole("tab", { name: /Montarias & Pets/i }));
+    await user.click(screen.getByRole("button", { name: "Grifo Imperial" }));
+    expect(screen.queryByText(/VIP|Em breve na Loja|R\$/i)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: /Molduras/i }));
+    await user.click(screen.getByRole("button", { name: "Dragão Imperial" }));
+    expect(screen.queryByText(/VIP Exclusivo/i)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Salvar Perfil/i }));
+    expect(updateProfile).toHaveBeenCalledWith(expect.objectContaining({
+      edition: "republica",
+      avatarConfig: expect.objectContaining({ frame: "vip_dragon", mount: "imperial_griffin" }),
+    }));
+  });
+
   test("Option A Try-On VIP flow: allows live preview of locked VIP items, opens lock dialog on save, and strips only locked slots while preserving unlocked + colors", async () => {
     const user = userEvent.setup();
     const onSaved = vi.fn();

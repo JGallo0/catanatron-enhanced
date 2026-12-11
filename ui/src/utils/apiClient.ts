@@ -88,6 +88,7 @@ export type PlayerAccount = {
   has_google?: boolean;
   can_access_republica?: boolean;
   avatar_config?: Partial<AvatarConfig>;
+  republica_avatar_config?: Partial<AvatarConfig> | null;
   entitlements?: string[];
   stats?: AccountStats;
   leaderboard_rank?: number | null;
@@ -395,6 +396,7 @@ export async function logoutAccount(): Promise<void> {
 }
 
 export async function updateProfile(payload: {
+  edition?: Edition;
   displayName?: string;
   avatarConfig?: Partial<AvatarConfig>;
 }): Promise<PlayerAccount> {
@@ -404,6 +406,7 @@ export async function updateProfile(payload: {
     const response = await axios.patch<PlayerAccount>(
       `${API_URL}/api/auth/profile`,
       {
+        ...(payload.edition === "republica" ? { edition: payload.edition } : {}),
         display_name: payload.displayName,
         avatar_config: payload.avatarConfig,
       },
@@ -417,9 +420,7 @@ export async function updateProfile(payload: {
     saveAccount(updated);
     return updated;
   } catch (err: any) {
-    if (err?.response) {
-      throw err;
-    }
+    if (err?.response || payload.edition === "republica") throw err;
     const localUpdated = localUpdateProfile({
       username: saved.username,
       displayName: payload.displayName,

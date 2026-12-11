@@ -82,7 +82,7 @@ const loggedAccount: PlayerAccount = {
   display_name: "João Gallo",
   auth_token: "sess_joao",
   leaderboard_rank: 1,
-  avatar_config: { hat: "captain", frame: "gold" },
+  avatar_config: { hat: "captain", frame: "wood" },
   stats: { wins: 5, losses: 3, games_played: 8, win_rate: 62.5 },
 };
 
@@ -144,7 +144,7 @@ describe("HomePage A2 Stage", () => {
     expect(listActiveRooms).not.toHaveBeenCalled();
   });
 
-  test("displays logged-in avatar, frame label, and live #rank in A2 symmetric header without setup-card", async () => {
+  test("displays logged-in avatar, earned frame label, and live #rank in A2 symmetric header without setup-card", async () => {
     vi.mocked(getSavedAccount).mockReturnValue(loggedAccount);
     vi.mocked(fetchCurrentAccount).mockResolvedValue(loggedAccount);
     vi.mocked(listActiveRooms).mockResolvedValue([
@@ -174,7 +174,7 @@ describe("HomePage A2 Stage", () => {
     expect(await screen.findByText("João Gallo")).toBeInTheDocument();
     expect(screen.getByText(/#1 no Ranking/i)).toBeInTheDocument();
     expect(screen.getByText(/Ouro Real/i)).toBeInTheDocument();
-    expect(screen.getByTestId("player-avatar")).toHaveAttribute("data-frame", "gold");
+    expect(screen.getByTestId("player-avatar")).toHaveAttribute("data-frame", "wood");
     expect(
       await screen.findByRole("button", { name: /Salas Abertas \(1\)/i })
     ).toBeInTheDocument();

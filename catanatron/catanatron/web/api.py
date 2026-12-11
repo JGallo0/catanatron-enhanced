@@ -168,7 +168,7 @@ def _enrich_view_with_seats(game: Game, view: dict) -> dict:
                     if u
                 }
             )
-            avatars = _load_avatars_by_username(usernames)
+            avatars = _load_avatars_by_username(usernames, edition)
             seat_names: dict[str, str] = {}
             seat_avatars: dict[str, dict] = {}
             taken_over_colors: list[str] = []
@@ -583,10 +583,12 @@ def patch_auth_profile_endpoint():
     if user is None:
         abort(401, description="Autenticação necessária")
     body = request.get_json(silent=True) or {}
+    edition = _authorized_requested_edition(body.get("edition"))
     update_user_profile(
         user,
         display_name=body.get("display_name"),
         avatar_config=body.get("avatar_config"),
+        edition=edition,
     )
     return jsonify(serialize_user(user, get_user_stats(user.username)))
 

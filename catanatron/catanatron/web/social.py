@@ -103,7 +103,7 @@ def player_profile(username):
     row = db.session.get(StoredFriendship, tuple(sorted((viewer.username, target.username)))) if viewer.username != target.username else None
     result = _summary(target, viewer.username, row)
     result.update({
-        "stats": get_user_stats(target.username),
+        "stats": get_user_stats(target.username, include_republica=viewer.username == target.username),
         "leaderboard_rank": get_user_rank(target.username),
         "member_since": target.created_at,
     })

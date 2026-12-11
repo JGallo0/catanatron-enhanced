@@ -27,6 +27,7 @@ import { getSavedGameSeat, saveGameSeat } from "../utils/seatStorage";
 import type { Color, RoomState } from "../utils/api.types";
 import {
   getFrameLabel,
+  getProgressionFrame,
   getGuestProfile,
   localizeGuestDisplayName,
   resolveAvatarConfig,
@@ -409,9 +410,10 @@ export default function HomePage({ edition = "ilha" }: { edition?: Edition }) {
     }
   };
 
-  const resolvedFrame = account
-    ? resolveAvatarConfig(account.avatar_config, account.username).frame
-    : "wood";
+  const accountAvatar = isRepublica
+    ? account?.republica_avatar_config ?? account?.avatar_config
+    : account?.avatar_config;
+  const resolvedFrame = getProgressionFrame(account?.stats?.wins ?? 0);
   const frameLabel = getFrameLabel(resolvedFrame, language);
   const displayGuestName = localizeGuestDisplayName(
     guestProfile.display_name,
@@ -425,13 +427,13 @@ export default function HomePage({ edition = "ilha" }: { edition?: Edition }) {
     () =>
       resolveAvatarConfig(
         account
-          ? account.avatar_config
+          ? accountAvatar
           : guestProfile.customized
             ? guestProfile.avatar_config
             : undefined,
         effectiveHeroUsername
       ),
-    [account, guestProfile, effectiveHeroUsername]
+    [accountAvatar, account, guestProfile, effectiveHeroUsername]
   );
 
   const authModal = (
@@ -492,7 +494,7 @@ export default function HomePage({ edition = "ilha" }: { edition?: Edition }) {
                 title={t("Personalizar seu avatar", "Customize your avatar")}
               >
                 <PlayerAvatar
-                  config={account.avatar_config}
+                  config={accountAvatar}
                   username={account.username}
                   size={56}
                 />
@@ -808,6 +810,7 @@ export default function HomePage({ edition = "ilha" }: { edition?: Edition }) {
       />}
 
       <AvatarStudioModal
+        edition={edition}
         open={avatarStudioOpen}
         onClose={() => setAvatarStudioOpen(false)}
         account={account}

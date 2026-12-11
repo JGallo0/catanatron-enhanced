@@ -19,9 +19,11 @@ import type {
 import {
   extractLockedAvatarItems,
   updateProfile,
+  type Edition,
   type PlayerAccount,
 } from "../utils/apiClient";
 import {
+  AVATAR_CATALOG_ITEMS,
   AVATAR_COLOR_SWATCHES,
   AVATAR_PRESETS,
   findAvatarCatalogItem,
@@ -44,6 +46,8 @@ import type { Avatar3DCanvasHandle } from "./avatar3d/Avatar3DCanvas";
 import "./AvatarStudioModal.scss";
 
 const Avatar3DCanvas = lazy(() => import("./avatar3d/Avatar3DCanvas"));
+
+const REPUBLICA_COSMETICS = AVATAR_CATALOG_ITEMS.map(({ slot, id }) => String(slot) + ":" + id);
 
 type StudioTab =
   | "body_face"
@@ -202,6 +206,7 @@ export default function AvatarStudioModal({
   open,
   onClose,
   account,
+  edition = "ilha",
   guestProfile,
   onSaved,
   onGuestSaved,
@@ -209,6 +214,7 @@ export default function AvatarStudioModal({
   open: boolean;
   onClose: () => void;
   account: PlayerAccount | null;
+  edition?: Edition;
   guestProfile?: GuestProfile;
   onSaved?: (updated: PlayerAccount) => void;
   onGuestSaved?: (saved: GuestProfile) => void;
@@ -227,16 +233,21 @@ export default function AvatarStudioModal({
       : localizeGuestDisplayName(initialGuest!.display_name, language)
   );
 
-  const wins = account ? account.stats?.wins ?? 0 : 0;
+  const cosmeticsFree = edition === "republica" && account?.can_access_republica === true;
+  const accountAvatar = cosmeticsFree
+    ? account.republica_avatar_config ?? account.avatar_config
+    : account?.avatar_config;
+  const wins = account?.stats?.wins ?? 0;
+  const gamesPlayed = account?.stats?.games_played ?? 0;
   const winRate = account ? account.stats?.win_rate ?? 0 : 0;
   const entitlements = useMemo(
-    () => account?.entitlements ?? [],
-    [account?.entitlements]
+    () => cosmeticsFree ? REPUBLICA_COSMETICS : account?.entitlements ?? [],
+    [cosmeticsFree, account?.entitlements]
   );
 
   const computeBaseline = (): ResolvedAvatarConfig => {
     const raw = account
-      ? account.avatar_config
+      ? accountAvatar
       : (guestProfile ?? getGuestProfile()).avatar_config;
     const uname = account
       ? account.username
@@ -254,7 +265,7 @@ export default function AvatarStudioModal({
   );
   const [draftConfig, setDraftConfig] = useState<ResolvedAvatarConfig>(() =>
     account
-      ? resolveAvatarConfig(account.avatar_config, account.username)
+      ? resolveAvatarConfig(accountAvatar, account.username)
       : resolveAvatarConfig(initialGuest!.avatar_config, initialGuest!.display_name)
   );
   const [saving, setSaving] = useState(false);
@@ -270,10 +281,10 @@ export default function AvatarStudioModal({
     if (!open) return;
     if (account) {
       setDisplayName(account.display_name);
-      const resolved = resolveAvatarConfig(account.avatar_config, account.username);
+      const resolved = resolveAvatarConfig(accountAvatar, account.username);
       setDraftConfig(resolved);
       setBaselineConfig(
-        stripLockedAvatarItems(resolved, null, wins, account.entitlements ?? [])
+        stripLockedAvatarItems(resolved, null, wins, entitlements)
       );
     } else {
       const g = guestProfile ?? getGuestProfile();
@@ -285,7 +296,7 @@ export default function AvatarStudioModal({
     setErrorMsg("");
     setTryOnDialogOpen(false);
     setServerLockedItems([]);
-  }, [open, account, guestProfile, language, wins]);
+  }, [open, account, accountAvatar, guestProfile, language, wins, entitlements]);
 
   useEffect(() => {
     if (open) {
@@ -367,6 +378,7 @@ export default function AvatarStudioModal({
     setErrorMsg("");
     try {
       const updated = await updateProfile({
+        ...(cosmeticsFree ? { edition } : {}),
         displayName: cleanName,
         avatarConfig: payloadConfig,
       });
@@ -434,6 +446,7 @@ export default function AvatarStudioModal({
   const renderSlotSection = (section: SlotSectionDef) => {
     const allItems = getAvatarCatalogBySlot(section.slot);
     const filteredItems = allItems.filter((entry) => {
+      if (cosmeticsFree) return true;
       if (tierFilter === "vip") return entry.tier === "vip";
       if (tierFilter === "unlocked") {
         return isAvatarItemUnlocked(section.slot, entry.id, wins, entitlements);
@@ -518,7 +531,7 @@ export default function AvatarStudioModal({
                         >
                           {rarityLabel}
                         </small>
-                        {entry.tier === "vip" && (
+                        {!cosmeticsFree && entry.tier === "vip" && (
                           <small className="avatar-badge avatar-badge--vip-owned">
                             👑 VIP
                           </small>
@@ -541,7 +554,7 @@ export default function AvatarStudioModal({
                       </small>
                     )}
                   </span>
-                  {unlocked && loc.subtitle && (
+                  {unlocked && !cosmeticsFree && loc.subtitle && (
                     <small className="avatar-option-btn__sub">{loc.subtitle}</small>
                   )}
                 </span>
@@ -769,7 +782,10 @@ export default function AvatarStudioModal({
             <div className="avatar-studio-stats-pill">
               🏆 {wins}{" "}
               {t(wins === 1 ? "vitória" : "vitórias", wins === 1 ? "win" : "wins")}{" "}
-              • {winRate}% {t("aproveitamento", "win rate")}
+              • {gamesPlayed} {t(
+                gamesPlayed === 1 ? "partida" : "partidas",
+                gamesPlayed === 1 ? "match" : "matches"
+              )} • {winRate}% {t("aproveitamento", "win rate")}
             </div>
           )}
 
@@ -857,7 +873,7 @@ export default function AvatarStudioModal({
             <Tab value="frames" label={t("🏆 Molduras", "🏆 Frames")} />
           </Tabs>
 
-          <div className="avatar-studio-filter-bar" role="group" aria-label={t("Filtro de itens", "Item filter")}>
+          {!cosmeticsFree && <div className="avatar-studio-filter-bar" role="group" aria-label={t("Filtro de itens", "Item filter")}>
             <button
               type="button"
               aria-pressed={tierFilter === "all"}
@@ -886,7 +902,7 @@ export default function AvatarStudioModal({
             >
               👑 VIP
             </button>
-          </div>
+          </div>}
 
           <div className="avatar-studio-sections">
             {activeSections.length > 0 ? (

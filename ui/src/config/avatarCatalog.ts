@@ -865,6 +865,15 @@ export function localizeAvatarOption<T extends string>(
   };
 }
 
+export function getProgressionFrame(wins: number): AvatarFrame {
+  const frames = getAvatarCatalogBySlot("frame");
+  const earned = frames.reduce<AvatarCatalogEntry | undefined>((best, item) => {
+    if (item.tier !== "earnable" || item.requiredWins > wins) return best;
+    return !best || item.requiredWins > best.requiredWins ? item : best;
+  }, undefined);
+  return (earned?.id ?? "wood") as AvatarFrame;
+}
+
 export function getFrameLabel(
   frame: AvatarFrame | string,
   lang: AppLanguage = getCurrentLanguage()
