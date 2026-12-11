@@ -88,7 +88,6 @@ export type PlayerAccount = {
   has_google?: boolean;
   can_access_republica?: boolean;
   avatar_config?: Partial<AvatarConfig>;
-  republica_avatar_config?: Partial<AvatarConfig> | null;
   entitlements?: string[];
   stats?: AccountStats;
   leaderboard_rank?: number | null;

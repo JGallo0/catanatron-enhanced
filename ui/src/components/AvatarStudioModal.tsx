@@ -47,7 +47,7 @@ import "./AvatarStudioModal.scss";
 
 const Avatar3DCanvas = lazy(() => import("./avatar3d/Avatar3DCanvas"));
 
-const REPUBLICA_COSMETICS = AVATAR_CATALOG_ITEMS.map(({ slot, id }) => String(slot) + ":" + id);
+const ALL_COSMETIC_KEYS = AVATAR_CATALOG_ITEMS.map(({ slot, id }) => String(slot) + ":" + id);
 
 type StudioTab =
   | "body_face"
@@ -233,15 +233,13 @@ export default function AvatarStudioModal({
       : localizeGuestDisplayName(initialGuest!.display_name, language)
   );
 
-  const cosmeticsFree = edition === "republica" && account?.can_access_republica === true;
-  const accountAvatar = cosmeticsFree
-    ? account.republica_avatar_config ?? account.avatar_config
-    : account?.avatar_config;
+  const cosmeticsFree = account?.can_access_republica === true;
+  const accountAvatar = account?.avatar_config;
   const wins = account?.stats?.wins ?? 0;
   const gamesPlayed = account?.stats?.games_played ?? 0;
   const winRate = account ? account.stats?.win_rate ?? 0 : 0;
   const entitlements = useMemo(
-    () => cosmeticsFree ? REPUBLICA_COSMETICS : account?.entitlements ?? [],
+    () => cosmeticsFree ? ALL_COSMETIC_KEYS : account?.entitlements ?? [],
     [cosmeticsFree, account?.entitlements]
   );
 
@@ -378,7 +376,7 @@ export default function AvatarStudioModal({
     setErrorMsg("");
     try {
       const updated = await updateProfile({
-        ...(cosmeticsFree ? { edition } : {}),
+        ...(edition === "republica" ? { edition } : {}),
         displayName: cleanName,
         avatarConfig: payloadConfig,
       });

@@ -410,9 +410,7 @@ export default function HomePage({ edition = "ilha" }: { edition?: Edition }) {
     }
   };
 
-  const accountAvatar = isRepublica
-    ? account?.republica_avatar_config ?? account?.avatar_config
-    : account?.avatar_config;
+  const accountAvatar = account?.avatar_config;
   const resolvedFrame = getProgressionFrame(account?.stats?.wins ?? 0);
   const frameLabel = getFrameLabel(resolvedFrame, language);
   const displayGuestName = localizeGuestDisplayName(

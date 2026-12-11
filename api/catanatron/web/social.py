@@ -1,17 +1,14 @@
 """Authenticated public profiles and mutual friendships. No private account fields."""
 
-import json
-
 from flask import Blueprint, abort, jsonify, request
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from werkzeug.exceptions import HTTPException
 
 from catanatron.web.api import _extract_auth_token
-from catanatron.web.avatar_catalog import sanitize_avatar_config
 from catanatron.web.models import (
     StoredFriendship, StoredUser, db, get_user_rank, get_user_stats,
-    resolve_user_from_token,
+    get_user_avatar_config, resolve_user_from_token,
 )
 
 bp = Blueprint("social", __name__, url_prefix="/api/social")
@@ -53,15 +50,11 @@ def _relationship(row, viewer, target):
 
 
 def _summary(user, viewer, row=None):
-    try:
-        avatar = sanitize_avatar_config(json.loads(user.avatar_json or "{}"))
-    except (ValueError, TypeError):
-        avatar = {}
     # Deliberate allowlist: never serialize sessions, email, login provider or entitlements.
     return {
         "username": user.username,
         "display_name": user.display_name,
-        "avatar_config": avatar,
+        "avatar_config": get_user_avatar_config(user),
         "relationship": _relationship(row, viewer, user.username),
     }
 

@@ -250,20 +250,23 @@ def pick_bot_names(
     return chosen
 
 
-def _user_avatar_config(user: "StoredUser", edition: str = ILHA) -> dict:
-    data = user.republica_avatar_json if edition == REPUBLICA else None
-    try:
-        return sanitize_avatar_config(json.loads(data or user.avatar_json or "{}"))
-    except (ValueError, TypeError):
-        return {}
+def get_user_avatar_config(user: "StoredUser") -> dict:
+    # Read imported or previously separate Republica avatars until the next profile save.
+    for data in (user.republica_avatar_json, user.avatar_json):
+        if data is not None:
+            try:
+                return sanitize_avatar_config(json.loads(data))
+            except (ValueError, TypeError):
+                continue
+    return {}
 
 
-def _load_avatars_by_username(usernames: list[str], edition: str = ILHA) -> dict[str, dict]:
+def _load_avatars_by_username(usernames: list[str]) -> dict[str, dict]:
     clean = sorted({u for u in usernames if isinstance(u, str) and u})
     if not clean:
         return {}
     users = db.session.query(StoredUser).filter(StoredUser.username.in_(clean)).all()
-    return {user.username: _user_avatar_config(user, edition) for user in users}
+    return {user.username: get_user_avatar_config(user) for user in users}
 
 
 class StoredGame(Base):
@@ -1329,7 +1332,7 @@ def serialize_room(
         for s in seats
         if s.get("player_key") == "HUMAN" and s.get("username")
     ]
-    avatars = _load_avatars_by_username(user_names, edition)
+    avatars = _load_avatars_by_username(user_names)
 
     public_seats = []
     used_bot_names = {
@@ -2154,8 +2157,9 @@ def serialize_user(user: StoredUser, stats: dict | None = None) -> dict:
         "display_name": user.display_name,
         "has_google": bool(user.google_sub),
         "can_access_republica": republica_access,
-        "avatar_config": _user_avatar_config(user),
-        "republica_avatar_config": _user_avatar_config(user, REPUBLICA) if republica_access else None,
+        "avatar_config": get_user_avatar_config(user),
+        # Older clients merge account responses. Clear their cached edition override.
+        "republica_avatar_config": None,
         "entitlements": get_user_entitlements(user.username),
     }
     if stats is not None:
@@ -2222,13 +2226,12 @@ def update_user_profile(
     user: StoredUser,
     display_name: str | None = None,
     avatar_config: dict | None = None,
-    edition: str = ILHA,
 ) -> StoredUser:
     session = db.session
     if avatar_config is not None:
         if not isinstance(avatar_config, dict):
             abort(400, description="Configuração de avatar inválida.")
-        existing_cfg = _user_avatar_config(user, edition)
+        existing_cfg = get_user_avatar_config(user)
         incoming_cfg = sanitize_avatar_config(avatar_config)
         merged_cfg = {**existing_cfg, **incoming_cfg}
         if "colors" in existing_cfg or "colors" in incoming_cfg:
@@ -2241,9 +2244,7 @@ def update_user_profile(
         if "portraitSnapshot" in avatar_config and "portraitSnapshot" not in incoming_cfg:
             merged_cfg.pop("portraitSnapshot", None)
 
-        if edition == REPUBLICA:
-            user.republica_avatar_json = json.dumps(merged_cfg)
-        else:
+        if not can_access_republica(user):
             wins = get_user_stats(user.username)["wins"]
             entitlements = set(get_user_entitlements(user.username))
             locked = find_locked_avatar_items(
@@ -2263,7 +2264,8 @@ def update_user_profile(
                         "para ser equipado."
                     )
                 raise LockedAvatarItemsError(locked, msg)
-            user.avatar_json = json.dumps(merged_cfg)
+        user.avatar_json = json.dumps(merged_cfg)
+        user.republica_avatar_json = None
 
     if display_name is not None and str(display_name).strip():
         user.display_name = str(display_name).strip()[:32]
@@ -2411,7 +2413,7 @@ def build_seat_metadata_for_game(
                 else None
             )
             if idx == resolved_host_idx and auth_user is not None:
-                user_avatar = _user_avatar_config(auth_user, edition)
+                user_avatar = get_user_avatar_config(auth_user)
                 by_color[color] = {
                     "color": color,
                     "seat_kind": "USER",
@@ -2864,12 +2866,7 @@ def _serialize_league_members(
     result = []
     for m in ordered:
         u = users_by_name.get(m.username)
-        try:
-            avatar_cfg = sanitize_avatar_config(
-                json.loads((u.avatar_json if u else None) or "{}")
-            )
-        except Exception:
-            avatar_cfg = {}
+        avatar_cfg = get_user_avatar_config(u) if u else {}
         result.append(
             {
                 "username": m.username,
@@ -3412,7 +3409,7 @@ def get_leaderboard_bundle(
         if u.username in linked and u.username not in human_counts:
             continue
         stats = human_counts.get(u.username, _empty_ranking_bucket())
-        avatar_cfg = _user_avatar_config(u, edition)
+        avatar_cfg = get_user_avatar_config(u)
         human_rows.append(
             _make_ranking_row(
                 entry_id=u.username,

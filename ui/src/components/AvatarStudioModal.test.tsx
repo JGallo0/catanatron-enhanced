@@ -429,7 +429,7 @@ describe("AvatarStudioModal", () => {
     expect(wrapper).toHaveAttribute("data-camera-focus", "full");
   }, 20000);
 
-  test("permite equipar moldura e montaria gratuitas na República sem exibir preço", async () => {
+  test.each(["ilha", "republica"] as const)("libera cosméticos para convidados na edição %s", async (edition) => {
     const user = userEvent.setup();
     const account = {
       ...baseAccount,
@@ -437,7 +437,7 @@ describe("AvatarStudioModal", () => {
       stats: { wins: 0, losses: 0, games_played: 0, win_rate: 0 },
     };
     vi.mocked(updateProfile).mockResolvedValue(account);
-    render(<AvatarStudioModal open onClose={vi.fn()} account={account} edition="republica" />);
+    render(<AvatarStudioModal open onClose={vi.fn()} account={account} edition={edition} />);
 
     await user.click(screen.getByRole("tab", { name: /Montarias & Pets/i }));
     await user.click(screen.getByRole("button", { name: "Grifo Imperial" }));
@@ -447,7 +447,7 @@ describe("AvatarStudioModal", () => {
     expect(screen.queryByText(/VIP Exclusivo/i)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Salvar Perfil/i }));
     expect(updateProfile).toHaveBeenCalledWith(expect.objectContaining({
-      edition: "republica",
+      ...(edition === "republica" ? { edition } : {}),
       avatarConfig: expect.objectContaining({ frame: "vip_dragon", mount: "imperial_griffin" }),
     }));
   });

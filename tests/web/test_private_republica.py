@@ -1,3 +1,4 @@
+import json
 from unittest.mock import patch
 
 import pytest
@@ -308,37 +309,54 @@ def test_additive_upgrade_preserves_existing_room_game_and_result():
         assert tuple(game) == ("existing", 135, "ilha")
         assert tuple(match) == ("existing", "Ana", "league-orig", 1, "ilha")
 
-def test_republica_cosmetics_are_free_and_saved_separately(client):
+def test_shared_avatar_and_unlocked_cosmetics_follow_the_invited_account(app, client):
     account, invited = google_login(client, "dona@example.com")
     _, outsider = google_login(client, "visitante@example.com")
     profile = "/api/auth/profile"
-    avatar = {"frame": "vip_dragon", "mount": "imperial_griffin", "hat": "crown_gold"}
+    username = account["username"]
+    old_avatar = {"frame": "vip_dragon", "mount": "imperial_griffin", "hat": "crown_gold"}
+    with app.app_context():
+        user = db.session.get(StoredUser, username)
+        user.avatar_json = json.dumps({"hat": "captain", "frame": "wood"})
+        user.republica_avatar_json = json.dumps(old_avatar)
+        db.session.commit()
+
+    assert client.get("/api/auth/me", headers=invited).get_json()["avatar_config"] == old_avatar
     assert client.patch(profile, headers=outsider, json={
-        "edition": "republica", "avatar_config": avatar,
+        "edition": "republica", "avatar_config": old_avatar,
     }).status_code == 403
-    assert client.patch(profile, headers=invited, json={
-        "avatar_config": avatar,
-    }).status_code == 403
-    saved = client.patch(profile, headers=invited, json={
-        "edition": "republica", "avatar_config": {**avatar, "mount_unlisted": "invalido"},
+    assert client.patch(profile, headers=outsider, json={"avatar_config": old_avatar}).status_code == 403
+
+    from_island = client.patch(profile, headers=invited, json={
+        "avatar_config": {"mount": "snow_wolf"},
     })
-    assert saved.status_code == 200
-    payload = saved.get_json()
-    assert payload["republica_avatar_config"] == avatar
-    assert payload["avatar_config"] == account["avatar_config"]
-    assert not payload["entitlements"]
-    assert client.get("/api/auth/me", headers=invited).get_json()["republica_avatar_config"] == avatar
+    assert from_island.status_code == 200
+    assert from_island.get_json()["avatar_config"] == {**old_avatar, "mount": "snow_wolf"}
+    from_republica = client.patch(profile, headers=invited, json={
+        "edition": "republica", "avatar_config": {"pet": "parrot", "mount_unlisted": "invalido"},
+    })
+    expected = {**old_avatar, "mount": "snow_wolf", "pet": "parrot"}
+    assert from_republica.status_code == 200
+    assert from_republica.get_json()["avatar_config"] == expected
+    assert not from_republica.get_json()["entitlements"]
 
-    rooms = client.post("/api/rooms", headers=invited, json={
-        "edition": "republica", "seats": [
-            {"player_key": "HUMAN"}, {"player_key": "W"},
-        ],
-    }).get_json()
-    user_seat = next(seat for seat in rooms["room"]["seats"] if seat.get("username") == account["username"])
-    assert user_seat["avatar_config"] == avatar
+    with app.app_context():
+        user = db.session.get(StoredUser, username)
+        assert json.loads(user.avatar_json) == expected
+        assert user.republica_avatar_json is None
 
-    game = client.post("/api/games", headers=invited, json={
-        "edition": "republica", "players": ["HUMAN", "W"],
-    }).get_json()
-    state = client.get(f"/api/games/{game['game_id']}/states/latest", headers=invited).get_json()
-    assert any(seat.get("avatar_config") == avatar for seat in state["seat_avatars"].values())
+    friend = client.get(f"/api/social/profiles/{username}", headers=outsider).get_json()
+    assert friend["avatar_config"] == expected
+
+    for edition in ("ilha", "republica"):
+        rooms = client.post("/api/rooms", headers=invited, json={
+            "edition": edition, "seats": [{"player_key": "HUMAN"}, {"player_key": "W"}],
+        }).get_json()
+        user_seat = next(seat for seat in rooms["room"]["seats"] if seat.get("username") == username)
+        assert user_seat["avatar_config"] == expected
+
+        game = client.post("/api/games", headers=invited, json={
+            "edition": edition, "players": ["HUMAN", "W"],
+        }).get_json()
+        state = client.get(f"/api/games/{game['game_id']}/states/latest", headers=invited).get_json()
+        assert any(seat.get("avatar_config") == expected for seat in state["seat_avatars"].values())
