@@ -9,6 +9,7 @@ from catanatron.web.models import (
     StoredLeagueMember,
     StoredMatch,
     StoredMatchParticipant,
+    StoredUser,
     db,
     ensure_schema_columns,
 )
@@ -203,6 +204,70 @@ def test_archive_preserves_legacy_scores_and_excludes_games_after_cutoff(app, cl
     island = client.get("/api/matches?season=all").get_json()
     assert [match["game_id"] for match in island["matches"]] == ["ilha-nova", "antiga"]
 
+
+
+def test_current_republica_continues_the_legacy_rank_under_google_accounts(app, client, monkeypatch):
+    cutoff = 1770000000
+    monkeypatch.setenv("REPUBLICA_ARCHIVE_CUTOFF", str(cutoff))
+    monkeypatch.setenv("REPUBLICA_LEGACY_ACCOUNTS", "joão=dona,angelim=convidado")
+    account, allowed = google_login(client, "dona@example.com")
+    guest, _ = google_login(client, "visitante@example.com")
+    name = account["username"]
+    assert name == "dona"
+    with app.app_context():
+        for username, display in (("joão", "pomba"), ("angelim", "Angelim")):
+            db.session.add(StoredUser(username=username, display_name=display, created_at=cutoff - 300))
+        for game, edition, at, user, display, points, bot, mode in (
+            ("antiga", "ilha", cutoff, "joão", "pomba", 10, "Guire", "MULTIPLAYER"),
+            ("solo", "ilha", cutoff - 100, "joão", "pomba", 10, "Guire", "SOLO"),
+            ("depois-na-ilha", "ilha", cutoff + 1, "joão", "pomba", 10, "Guiri", "MULTIPLAYER"),
+            ("nova", "republica", cutoff + 2, name, "Jogador", 8, "Cassão", "MULTIPLAYER"),
+        ):
+            db.session.add(StoredMatch(
+                game_id=game, edition=edition, mode=mode, map_template="BASE",
+                winning_color="RED", winner_name=display, winner_username=user,
+                winner_is_bot=False, vps_to_win=10, num_turns=2, finished_at=at,
+            ))
+            db.session.add_all([
+                StoredMatchParticipant(game_id=game, color="RED", seat_kind="USER", username=user,
+                    player_key="HUMAN", display_name=display, victory_points=points, is_winner=True,
+                    has_longest_road=True),
+                StoredMatchParticipant(game_id=game, color="BLUE", seat_kind="BOT", player_key="W",
+                    display_name=bot, victory_points=7, is_winner=False),
+                StoredMatchParticipant(game_id=game, color="ORANGE", seat_kind="USER", username="angelim",
+                    player_key="HUMAN", display_name="Angelim", victory_points=5, is_winner=False),
+            ])
+        db.session.commit()
+
+    current = "/api/leaderboard?edition=republica"
+    rank = client.get(current, headers=allowed).get_json()
+    assert rank["season"] == "all"
+    people = {row["username"]: row for row in rank["wins_humans"]}
+    assert "joão" not in people
+    assert people["angelim"]["games_played"] == 2
+    assert (people[name]["wins"], people[name]["games_played"], people[name]["total_vp"]) == (2, 2, 18)
+    assert people[name]["longest_road_titles"] == 2
+    assert {row["display_name"] for row in rank["wins_all"] if row["is_bot"]} == {"Guire", "Cassão"}
+    assert guest["username"] != name
+    assert client.get(current).status_code == 401
+
+    history = client.get(f"/api/matches?edition=republica&username={name}", headers=allowed).get_json()["matches"]
+    assert [match["game_id"] for match in history] == ["nova", "antiga", "solo"]
+    assert history[1]["winner_username"] == name
+    assert history[1]["winner_name"] == "Jogador"
+    assert history[1]["participants"][0]["username"] == name
+    assert history[1]["participants"][0]["display_name"] == "Jogador"
+    old = client.get("/api/matches?archive=republica", headers=allowed).get_json()["matches"]
+    assert old[0]["participants"][0]["username"] == "joão"
+    public = client.get("/api/matches?season=all").get_json()["matches"]
+    assert {m["game_id"] for m in public} == {"antiga", "solo", "depois-na-ilha"}
+    assert {m["winner_username"] for m in public} == {"joão"}
+
+    later, _ = google_login(client, "convidado@example.com")
+    rank = client.get(current, headers=allowed).get_json()
+    people = {row["username"]: row for row in rank["wins_humans"]}
+    assert people[later["username"]]["games_played"] == 1
+    assert people["angelim"]["games_played"] == 1
 
 def test_additive_upgrade_preserves_existing_room_game_and_result():
     engine = create_engine("sqlite:///:memory:")

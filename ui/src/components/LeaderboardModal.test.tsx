@@ -220,7 +220,7 @@ describe("LeaderboardModal", () => {
     expect(getMatchHistory).toHaveBeenCalledWith(undefined, "all", undefined, "republica-archive");
     expect(listLeagues).toHaveBeenCalledWith("republica-archive");
     expect(screen.queryByText("Pedro")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Partidas novas" }));
+    await user.click(screen.getByRole("button", { name: "Ranking atual" }));
     await act(async () => { finishArchive?.(); });
     expect(await screen.findByText("Pedro")).toBeInTheDocument();
     expect(screen.queryByText("Caio do Arquivo")).not.toBeInTheDocument();

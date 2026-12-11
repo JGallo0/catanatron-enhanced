@@ -13,7 +13,9 @@ from flask import Response, Blueprint, current_app, g, jsonify, abort, request
 from werkzeug.exceptions import HTTPException
 
 from catanatron.web.avatar_catalog import AVATAR_CATALOG_ITEMS
-from catanatron.web.editions import ILHA, REPUBLICA, parse_edition, require_edition_access
+from catanatron.web.editions import (
+    ILHA, REPUBLICA, parse_edition, republica_archive_cutoff, require_edition_access,
+)
 from catanatron.web.models import (
     BOT_DIFFICULTY_TO_KEY,
     COLOR_LABELS_PT,
@@ -403,11 +405,8 @@ def _authorized_results_scope() -> tuple[str, int | None]:
     if archive != REPUBLICA or edition is not None:
         abort(400, description="Escopo de arquivo inválido.")
     _authorized_requested_edition(REPUBLICA)
-    try:
-        cutoff = int(os.environ.get("REPUBLICA_ARCHIVE_CUTOFF", ""))
-    except ValueError:
-        cutoff = 0
-    if not 0 < cutoff <= int(time.time()):
+    cutoff = republica_archive_cutoff()
+    if cutoff is None:
         abort(503, description="O Arquivo da República ainda não está disponível.")
     return ILHA, cutoff
 

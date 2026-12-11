@@ -561,7 +561,7 @@ export default function LeaderboardModal({
               aria-pressed={!isArchive}
               onClick={() => changeRepublicaView(false)}
             >
-              Partidas novas
+              Ranking atual
             </button>
             <button
               type="button"

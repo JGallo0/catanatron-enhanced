@@ -35,6 +35,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    and_,
     create_engine,
     inspect,
     or_,
@@ -45,7 +46,7 @@ from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import Session, deferred, undefer
 from flask_sqlalchemy import SQLAlchemy
 from flask import abort
-from catanatron.web.editions import ILHA, REPUBLICA, can_access_republica
+from catanatron.web.editions import ILHA, REPUBLICA, can_access_republica, republica_archive_cutoff
 
 from catanatron.web.avatar_catalog import (
     AVATAR_CATALOG_ITEMS,
@@ -3236,6 +3237,38 @@ def validate_league_room_roster(league_id: str, seats: list[dict]) -> dict | Non
     }
 
 
+def _ranking_matches(edition: str, archive_cutoff: int | None, league_id: str | None):
+    query = db.session.query(StoredMatch)
+    config = os.environ.get("REPUBLICA_LEGACY_ACCOUNTS", "")
+    continuity_cutoff = (
+        republica_archive_cutoff()
+        if config and edition == REPUBLICA and archive_cutoff is None and not league_id
+        else None
+    )
+    if continuity_cutoff is None:
+        query = query.filter(StoredMatch.edition == edition)
+        if archive_cutoff is not None:
+            query = query.filter(StoredMatch.finished_at <= archive_cutoff)
+        return query, None, {}
+
+    usernames = {}
+    for pair in config.split(","):
+        source, _, target = pair.partition("=")
+        source, target = _normalize_username(source), _normalize_username(target)
+        if source and target and source != target:
+            usernames[source] = target
+    if not usernames:
+        return query.filter(StoredMatch.edition == edition), None, {}
+
+    candidates = db.session.query(StoredUser).filter(StoredUser.username.in_(usernames.values()))
+    verified = {user.username: user for user in candidates if can_access_republica(user)}
+    linked = {source: verified[target] for source, target in usernames.items() if target in verified}
+    return query.filter(or_(
+        StoredMatch.edition == REPUBLICA,
+        and_(StoredMatch.edition == ILHA, StoredMatch.finished_at <= continuity_cutoff),
+    )), continuity_cutoff, linked
+
+
 def get_leaderboard_bundle(
     season_id: str | None = None,
     limit: int = 100,
@@ -3266,16 +3299,16 @@ def get_leaderboard_bundle(
             )
         league_member_rows = league_member_query.all()
 
-    match_query = db.session.query(StoredMatch).filter(
-        StoredMatch.edition == edition,
-        StoredMatch.mode == "MULTIPLAYER",
-        StoredMatch.is_ranked.is_(True),
+    match_query, continuity_cutoff, linked = _ranking_matches(edition, archive_cutoff, clean_lid)
+    match_query = match_query.filter(
+        StoredMatch.mode == "MULTIPLAYER", StoredMatch.is_ranked.is_(True)
     )
     if league_obj is not None:
         match_query = match_query.filter(StoredMatch.league_id == league_obj.id)
     if archive_cutoff is not None:
-        match_query = match_query.filter(StoredMatch.finished_at <= archive_cutoff)
         now = archive_cutoff
+    if continuity_cutoff is not None and not season_id:
+        season_id = "all"
 
     all_mp_matches = match_query.all()
     match_timestamps = [m.finished_at for m in all_mp_matches]
@@ -3304,9 +3337,21 @@ def get_leaderboard_bundle(
     official_names = official_bot_names(bot_edition)
     official_bot_set = set(official_names)
 
+    legacy_ids = {
+        match.game_id for match in all_mp_matches if continuity_cutoff is not None and match.edition == ILHA
+    }
+    human_seats = {(p.game_id, p.username) for p in participants if p.seat_kind == "USER"} if linked else set()
+    credited_seats = set()
     for p in participants:
         if p.seat_kind == "USER" and p.username:
-            bucket = human_counts.setdefault(p.username, _empty_ranking_bucket())
+            target = linked.get(p.username) if p.game_id in legacy_ids else None
+            if target:
+                seat = (p.game_id, target.username)
+                if seat in human_seats or seat in credited_seats:
+                    continue
+                credited_seats.add(seat)
+            username = target.username if target else p.username
+            bucket = human_counts.setdefault(username, _empty_ranking_bucket())
         elif p.seat_kind == "BOT" and p.display_name in official_bot_set:
             bucket = bot_counts.setdefault(p.display_name, _empty_ranking_bucket())
         else:
@@ -3342,6 +3387,8 @@ def get_leaderboard_bundle(
 
     human_rows: list[dict] = []
     for u in users:
+        if u.username in linked and u.username not in human_counts:
+            continue
         stats = human_counts.get(u.username, _empty_ranking_bucket())
         try:
             avatar_cfg = sanitize_avatar_config(json.loads(u.avatar_json or "{}"))
@@ -3464,10 +3511,8 @@ def get_match_history(
     edition: str = ILHA,
     archive_cutoff: int | None = None,
 ) -> list[dict]:
-    query = db.session.query(StoredMatch).filter(StoredMatch.edition == edition)
-    if archive_cutoff is not None:
-        query = query.filter(StoredMatch.finished_at <= archive_cutoff)
     clean_lid = str(league_id or "").strip() or None
+    query, continuity_cutoff, linked = _ranking_matches(edition, archive_cutoff, clean_lid)
     if clean_lid:
         query = query.filter(
             StoredMatch.league_id == clean_lid,
@@ -3481,15 +3526,19 @@ def get_match_history(
             query = query.filter(StoredMatch.finished_at <= ends_at)
     if username:
         clean_user = _normalize_username(username)
-        game_ids = [
-            r.game_id
-            for r in db.session.query(StoredMatchParticipant.game_id)
-            .filter_by(username=clean_user, seat_kind="USER")
-            .all()
-        ]
-        if not game_ids:
-            return []
-        query = query.filter(StoredMatch.game_id.in_(game_ids))
+        participant = StoredMatchParticipant
+        own_seat = participant.username == clean_user
+        previous_names = [source for source, target in linked.items() if target.username == clean_user]
+        if clean_user in linked:
+            own_seat = and_(own_seat, StoredMatch.edition != ILHA)
+        if previous_names:
+            own_seat = or_(own_seat, and_(
+                StoredMatch.edition == ILHA, participant.username.in_(previous_names)
+            ))
+        matching_seat = db.session.query(participant.game_id).filter(
+            participant.game_id == StoredMatch.game_id, participant.seat_kind == "USER", own_seat
+        )
+        query = query.filter(matching_seat.exists())
 
     matches = query.order_by(StoredMatch.finished_at.desc()).limit(limit).all()
     if not matches:
@@ -3511,15 +3560,25 @@ def get_match_history(
         .filter(StoredMatchParticipant.game_id.in_(m_ids))
         .all()
     )
+    legacy_ids = {
+        match.game_id for match in matches if continuity_cutoff is not None and match.edition == ILHA
+    }
+    human_seats = {(p.game_id, p.username) for p in all_parts if p.seat_kind == "USER"} if linked else set()
     parts_by_game: dict[str, list[dict]] = {}
+    linked_winners: dict[str, StoredUser] = {}
     for p in all_parts:
+        target = linked.get(p.username) if p.game_id in legacy_ids and p.seat_kind == "USER" else None
+        if target and (p.game_id, target.username) in human_seats:
+            target = None
+        if target and p.is_winner:
+            linked_winners[p.game_id] = target
         parts_by_game.setdefault(p.game_id, []).append(
             {
                 "color": p.color,
                 "seat_kind": p.seat_kind,
-                "username": p.username,
+                "username": target.username if target else p.username,
                 "player_key": p.player_key,
-                "display_name": p.display_name,
+                "display_name": target.display_name if target else p.display_name,
                 "victory_points": p.victory_points,
                 "is_winner": p.is_winner,
                 "has_longest_road": bool(getattr(p, "has_longest_road", False)),
@@ -3531,6 +3590,7 @@ def get_match_history(
     for m in matches:
         parts = parts_by_game.get(m.game_id, [])
         parts.sort(key=lambda item: (-int(item["is_winner"]), -item["victory_points"]))
+        winner = linked_winners.get(m.game_id)
         result.append(
             {
                 "game_id": m.game_id,
@@ -3544,8 +3604,8 @@ def get_match_history(
                 "vps_to_win": m.vps_to_win,
                 "num_turns": m.num_turns,
                 "winning_color": m.winning_color,
-                "winner_name": m.winner_name,
-                "winner_username": m.winner_username,
+                "winner_name": winner.display_name if winner else m.winner_name,
+                "winner_username": winner.username if winner else m.winner_username,
                 "winner_is_bot": m.winner_is_bot,
                 "finished_at": m.finished_at,
                 "participants": parts,

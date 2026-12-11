@@ -1,4 +1,5 @@
 import os
+import time
 
 from flask import abort
 
@@ -32,3 +33,11 @@ def require_edition_access(edition: str, user, *, hide: bool = False) -> None:
     if user is None:
         abort(401, description="Entre com Google para acessar a República.")
     abort(403, description="Sua conta não tem acesso à República.")
+
+
+def republica_archive_cutoff() -> int | None:
+    try:
+        cutoff = int(os.environ.get("REPUBLICA_ARCHIVE_CUTOFF", ""))
+    except ValueError:
+        return None
+    return cutoff if 0 < cutoff <= int(time.time()) else None
