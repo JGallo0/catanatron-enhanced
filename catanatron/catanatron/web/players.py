@@ -16,6 +16,8 @@ from catanatron.registry import REGISTRY
 class Catanatron(AlphaBetaPlayer):
     """Catanatron, the strongest builtin bot."""
 
+    protect_endgame_trades = True
+
     @dataclass(frozen=True)
     class Params(AlphaBetaPlayer.Params):
         depth: int = 2

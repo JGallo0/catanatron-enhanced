@@ -17,6 +17,7 @@ from catanatron.state_functions import (
     player_freqdeck_subtract,
     player_key,
 )
+from catanatron.web.players import Catanatron
 
 
 def _set_hand(game: Game, color: Color, target_freqdeck):
@@ -229,6 +230,77 @@ def test_proposer_bot_confirms_best_partner_avoiding_match_point_leader():
     confirm = proposer_player.decide(game, game.playable_actions)
     assert confirm.action_type == ActionType.CONFIRM_TRADE
     assert confirm.value[10] == weak_partner
+
+
+@pytest.mark.parametrize(
+    "scenario, points, target, bot_type, expected",
+    [
+        ("road", 9, 10, Catanatron, ActionType.REJECT_TRADE),
+        ("road", 9, 10, ValueFunctionPlayer, ActionType.ACCEPT_TRADE),
+        ("winning_road", 8, 10, Catanatron, ActionType.REJECT_TRADE),
+        ("winning_road", 8, 10, ValueFunctionPlayer, ActionType.ACCEPT_TRADE),
+        ("road", 8, 10, Catanatron, ActionType.ACCEPT_TRADE),
+        ("winning_road", 7, 10, Catanatron, ActionType.ACCEPT_TRADE),
+        ("winning_road", 10, 12, Catanatron, ActionType.REJECT_TRADE),
+        ("winning_knight", 8, 10, Catanatron, ActionType.REJECT_TRADE),
+        ("knight", 8, 10, Catanatron, ActionType.ACCEPT_TRADE),
+        ("unaffordable_knight", 8, 10, Catanatron, ActionType.ACCEPT_TRADE),
+        ("empty_deck", 8, 10, Catanatron, ActionType.ACCEPT_TRADE),
+    ],
+)
+def test_hard_bot_endgame_trade_guard(scenario, points, target, bot_type, expected):
+    proposer, bot_color = Color.RED, Color.BLUE
+    bot = bot_type(bot_color)
+    game = _prepare_post_roll_game([SimplePlayer(proposer), bot], seed=11)
+    game.vps_to_win = target
+    key = player_key(game.state, proposer)
+    game.state.player_state[f"{key}_VICTORY_POINTS"] = points
+    game.state.player_state[f"{key}_ACTUAL_VICTORY_POINTS"] = points
+
+    if "road" in scenario:
+        board = game.state.board
+        if scenario == "winning_road":
+            while board.road_lengths[proposer] < 4:
+                length = board.road_lengths[proposer]
+                for edge in board.buildable_edges(proposer):
+                    candidate = board.copy()
+                    candidate.build_road(proposer, edge)
+                    if candidate.road_lengths[proposer] > length:
+                        board.build_road(proposer, edge)
+                        break
+                else:
+                    pytest.fail("Test map needs room to extend a road to length four")
+            assert any(
+                _wins_road_with_edge(board, proposer, edge)
+                for edge in board.buildable_edges(proposer)
+            )
+        _set_hand(game, proposer, [1, 0, 0, 2, 1])
+        _set_hand(game, bot_color, [0, 1, 0, 0, 3])
+        offer = (0, 0, 0, 2, 0, 0, 1, 0, 0, 0)
+    else:
+        game.state.player_state[f"{key}_PLAYED_KNIGHT"] = (
+            1 if scenario == "knight" else 2
+        )
+        if scenario == "empty_deck":
+            game.state.development_listdeck = []
+        proposer_hand = [0, 0, 0, 1, 0] if scenario == "unaffordable_knight" else [0, 0, 1, 2, 0]
+        _set_hand(game, proposer, proposer_hand)
+        _set_hand(game, bot_color, [0, 0, 0, 1, 4])
+        offer = (0, 0, 0, 1, 0, 0, 0, 0, 0, 1)
+
+    game.execute(Action(proposer, ActionType.OFFER_TRADE, offer))
+    choice = bot.decide(game, game.playable_actions)
+    assert choice.action_type == expected
+    if expected == ActionType.REJECT_TRADE:
+        game.execute(choice)
+        assert game.state.current_prompt == ActionPrompt.PLAY_TURN
+        assert game.state.current_color() == proposer
+
+
+def _wins_road_with_edge(board, color, edge):
+    candidate = board.copy()
+    candidate.build_road(color, edge)
+    return candidate.road_color == color
 
 
 def test_full_three_step_domestic_trade_roundtrip():

@@ -26,6 +26,7 @@ class AlphaBetaPlayer(Player):
     """
 
     LABEL = "AlphaBeta"
+    protect_endgame_trades = False
 
     @dataclass(frozen=True)
     class Params:
@@ -58,7 +59,12 @@ class AlphaBetaPlayer(Player):
         if len(actions) == 1:
             return actions[0]
 
-        trade_action = evaluate_trade_decision(self.color, game, playable_actions)
+        trade_action = evaluate_trade_decision(
+            self.color,
+            game,
+            playable_actions,
+            protect_endgame=self.protect_endgame_trades,
+        )
         if trade_action is not None:
             return trade_action
 

@@ -124,6 +124,76 @@ function advanceToPostRollHumanTurn(gameId: string): GameState {
 }
 
 describe("localEngine domestic P2P trade", () => {
+  test.each([
+    { points: 9, route: 0, knights: 0, trade: "road", expected: "REJECT_TRADE" },
+    { points: 8, route: 4, knights: 0, trade: "road", expected: "REJECT_TRADE" },
+    { points: 8, route: 0, knights: 0, trade: "road", expected: "ACCEPT_TRADE" },
+    { points: 8, route: 0, knights: 2, trade: "knight", expected: "REJECT_TRADE" },
+    { points: 8, route: 0, knights: 1, trade: "knight", expected: "ACCEPT_TRADE" },
+  ] as const)(
+    "hard bot chooses $expected with $points points, $route connected roads and $knights knights ($trade)",
+    ({ points, route, knights, trade, expected }) => {
+      const gameId = localCreateGame({
+        players: ["HUMAN", "CATANATRON"],
+        mapTemplate: "BASE",
+        vpsToWin: 10,
+        discardLimit: 7,
+        friendlyRobber: false,
+      });
+      advanceToPostRollHumanTurn(gameId);
+      setHandsInLocalGame(gameId, trade === "road"
+        ? { RED: [1, 0, 0, 2, 1], BLUE: [0, 1, 0, 0, 3] }
+        : { RED: [0, 0, 1, 2, 0], BLUE: [0, 0, 0, 1, 4] });
+
+      const raw = JSON.parse(localStorage.getItem("catan_local_games_v1")!);
+      const state: GameState = raw[gameId].state;
+      const redKey = `P${state.colors.indexOf("RED")}`;
+      const redBuildings = Object.values(state.nodes).filter((node) => node.color !== "BLUE");
+      for (const node of redBuildings) {
+        node.color = null;
+        node.building = null;
+      }
+      redBuildings.slice(0, 4).forEach((node) => {
+        node.color = "RED";
+        node.building = "CITY";
+      });
+      if (points === 9) {
+        redBuildings[4].color = "RED";
+        redBuildings[4].building = "SETTLEMENT";
+      }
+
+      state.player_state[`${redKey}_PLAYED_KNIGHT`] = knights;
+      for (const edge of state.edges) edge.color = null;
+      if (route > 0) {
+        const findPath = (nodes: number[]): GameState["edges"] | undefined => {
+          if (nodes.length === 6) return [];
+          const tip = nodes[nodes.length - 1];
+          for (const edge of state.edges) {
+            if (!edge.id.includes(tip)) continue;
+            const next = edge.id[0] === tip ? edge.id[1] : edge.id[0];
+            if (nodes.includes(next) || state.nodes[next]?.color === "BLUE") continue;
+            const rest = findPath([...nodes, next]);
+            if (rest) return [edge, ...rest];
+          }
+        };
+        const path = findPath([redBuildings[0].id]);
+        expect(path).toHaveLength(5);
+        path!.slice(0, route).forEach((edge) => { edge.color = "RED"; });
+      }
+      localStorage.setItem("catan_local_games_v1", JSON.stringify(raw));
+
+      const waiting = localPostAction(gameId, ["RED", "OFFER_TRADE", trade === "road"
+        ? [0, 0, 0, 2, 0, 0, 1, 0, 0, 0]
+        : [0, 0, 0, 1, 0, 0, 0, 0, 0, 1]]);
+      expect(waiting.player_state[`${redKey}_VICTORY_POINTS`]).toBe(points);
+      expect(waiting.player_state[`${redKey}_LONGEST_ROAD_LENGTH`]).toBe(route);
+
+      const next = localPostAction(gameId);
+      expect(next.action_records.at(-1)?.[0][1]).toBe(expected);
+      expect(next.current_prompt).toBe(expected === "REJECT_TRADE" ? "PLAY_TURN" : "DECIDE_ACCEPTEES");
+    }
+  );
+
   test("completes 3-step domestic trade roundtrip against smart offline bot", () => {
     const gameId = localCreateGame({
       players: ["HUMAN", "CATANATRON", "CATANATRON"],

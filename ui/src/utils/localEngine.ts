@@ -59,6 +59,9 @@ import {
 
 const SEAT_COLORS: Color[] = ["RED", "BLUE", "ORANGE", "WHITE"];
 const RESOURCES: ResourceCard[] = ["WOOD", "BRICK", "SHEEP", "WHEAT", "ORE"];
+const ROAD_COST = [1, 1, 0, 0, 0];
+const DEVELOPMENT_CARD_COST = [0, 0, 1, 1, 1];
+const STARTING_KNIGHT_COUNT = 14;
 
 type NodeRef =
   | "NORTH"
@@ -886,6 +889,20 @@ function sameEdge(a: [number, number], b: [number, number]): boolean {
   return (a[0] === b[0] && a[1] === b[1]) || (a[0] === b[1] && a[1] === b[0]);
 }
 
+function getRoadConnectedNodes(state: GameState, color: Color): Set<number> {
+  const nodes = new Set<number>();
+  for (const edge of state.edges) {
+    if (edge.color === color) {
+      nodes.add(edge.id[0]);
+      nodes.add(edge.id[1]);
+    }
+  }
+  for (const node of Object.values(state.nodes)) {
+    if (node.color === color) nodes.add(node.id);
+  }
+  return nodes;
+}
+
 function computeLongestRoadForColor(
   edges: GameEdge[],
   nodes: Record<string, GameNode>,
@@ -1203,16 +1220,7 @@ function recomputeScoresAndPlayableActions(game: StoredLocalGame) {
   state.current_discard_count = 0;
 
   // Connected nodes/edges for this player
-  const connectedNodes = new Set<number>();
-  for (const e of state.edges) {
-    if (e.color === color) {
-      connectedNodes.add(e.id[0]);
-      connectedNodes.add(e.id[1]);
-    }
-  }
-  for (const n of Object.values(state.nodes)) {
-    if (n.color === color) connectedNodes.add(n.id);
-  }
+  const connectedNodes = getRoadConnectedNodes(state, color);
 
   const openRoadEdges =
     (ps[`${k}_ROADS_AVAILABLE`] ?? 0) > 0
@@ -2218,6 +2226,63 @@ function pickFromTopScored<T>(
   return scored[Math.floor(Math.random() * windowSize)].item;
 }
 
+function offerCanUnlockAward(
+  state: GameState,
+  proposer: Color,
+  offering: number[],
+  asking: number[]
+): boolean {
+  const ps = state.player_state;
+  const key = pKey(state, proposer);
+  const remainingCards =
+    (ps[`${key}_NUM_RESOURCES_IN_HAND`] ?? 0) -
+    offering.reduce((sum, amount) => sum + amount, 0);
+  // Bound what the proposed trade could buy without inspecting the opponent's hand.
+  const couldCompleteCost = (cost: number[]) => {
+    const received = cost.reduce(
+      (sum, needed, index) => sum + Math.min(needed, asking[index]), 0
+    );
+    const required = cost.reduce((sum, count) => sum + count, 0);
+    return received > 0 && remainingCards + received >= required;
+  };
+
+  const armyHolder = state.colors.find((color) => ps[`${pKey(state, color)}_HAS_ARMY`]);
+  const armySize = armyHolder ? ps[`${pKey(state, armyHolder)}_PLAYED_KNIGHT`] : 0;
+  const playedKnights = state.colors.reduce(
+    (sum, color) => sum + (ps[`${pKey(state, color)}_PLAYED_KNIGHT`] ?? 0), 0
+  );
+  if (
+    armyHolder !== proposer &&
+    (ps[`${key}_PLAYED_KNIGHT`] ?? 0) + 1 >= Math.max(3, armySize + 1) &&
+    Object.values(state.development_listdeck ?? {}).some((count) => count > 0) &&
+    playedKnights < STARTING_KNIGHT_COUNT &&
+    couldCompleteCost(DEVELOPMENT_CARD_COST)
+  ) {
+    return true;
+  }
+
+  if (
+    ps[`${key}_HAS_ROAD`] ||
+    (ps[`${key}_ROADS_AVAILABLE`] ?? 0) === 0 ||
+    !couldCompleteCost(ROAD_COST) ||
+    state.edges.filter((edge) => edge.color === proposer).length < 4
+  ) {
+    return false;
+  }
+
+  const requiredLength = Math.max(5, ...state.colors
+    .filter((color) => color !== proposer)
+    .map((color) => (state.longest_roads_by_player[color] ?? 0) + 1));
+  const connectedNodes = getRoadConnectedNodes(state, proposer);
+  return state.edges.some((edge) => {
+    if (edge.color !== null || !edge.id.some((node) => connectedNodes.has(node))) return false;
+    const simulatedEdges = state.edges.map((candidate) =>
+      candidate === edge ? { ...candidate, color: proposer } : candidate
+    );
+    return computeLongestRoadForColor(simulatedEdges, state.nodes, proposer) >= requiredLength;
+  });
+}
+
 function chooseBotAction(game: StoredLocalGame): GameAction | null {
   const { state, portNodes } = game;
   const playable = state.current_playable_actions;
@@ -2260,8 +2325,12 @@ function chooseBotAction(game: StoredLocalGame): GameAction | null {
     }
 
     if (botDifficulty === "hard") {
-      if (proposerVp >= vpsToWin - 1 && gain < 4.5) return rejectAction;
-      if (proposerVp >= vpsToWin - 2 && gain < 2.2) return rejectAction;
+      const pointsNeeded = vpsToWin - proposerVp;
+      if (
+        pointsNeeded <= 1 ||
+        (pointsNeeded === 2 && offerCanUnlockAward(state, proposerColor, offering, asking))
+      ) return rejectAction;
+      if (pointsNeeded === 2 && gain < 2.2) return rejectAction;
       const leaderPenalty =
         proposerVp >= vpsToWin - 2 ? 3.5 : proposerVp >= vpsToWin - 3 ? 1.5 : 0.0;
       return gain - leaderPenalty >= 0.8 ? acceptAction : rejectAction;
@@ -3005,7 +3074,7 @@ export function localCreateGame(options: {
     current_turn_index: 0,
     resource_freqdeck: [19, 19, 19, 19, 19],
     development_listdeck: {
-      KNIGHT: 14,
+      KNIGHT: STARTING_KNIGHT_COUNT,
       YEAR_OF_PLENTY: 2,
       ROAD_BUILDING: 2,
       MONOPOLY: 2,
