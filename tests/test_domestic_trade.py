@@ -2,7 +2,14 @@ from unittest.mock import patch
 import pytest
 
 from catanatron.game import Game, is_valid_action, is_valid_trade
-from catanatron.models.enums import Action, ActionPrompt, ActionType
+from catanatron.models.enums import (
+    Action,
+    ActionPrompt,
+    ActionRecord,
+    ActionType,
+    KNIGHT,
+    VICTORY_POINT,
+)
 from catanatron.models.player import Color, RandomPlayer, SimplePlayer
 from catanatron.players.mcts import MCTSPlayer
 from catanatron.players.minimax import AlphaBetaPlayer, SameTurnAlphaBetaPlayer
@@ -301,6 +308,53 @@ def _wins_road_with_edge(board, color, edge):
     candidate = board.copy()
     candidate.build_road(color, edge)
     return candidate.road_color == color
+
+
+@pytest.mark.parametrize(
+    "bot_points, cards_age, deck_card, cards_played, proposer_hand, response",
+    [
+        (7, 0, KNIGHT, 0, [2, 0, 0, 3, 0], ActionType.ACCEPT_TRADE),
+        (7, 1, KNIGHT, 0, [2, 0, 0, 3, 0], ActionType.ACCEPT_TRADE),
+        (7, 2, KNIGHT, 0, [2, 0, 0, 3, 0], ActionType.REJECT_TRADE),
+        (7, 2, VICTORY_POINT, 0, [0, 0, 0, 3, 2], ActionType.REJECT_TRADE),
+        (7, 2, KNIGHT, 2, [2, 0, 0, 3, 0], ActionType.ACCEPT_TRADE),
+        (3, None, KNIGHT, 0, [2, 0, 0, 3, 0], ActionType.REJECT_TRADE),
+        (3, None, KNIGHT, 0, [0, 0, 0, 1, 0], ActionType.ACCEPT_TRADE),
+    ],
+)
+def test_hard_bot_evaluates_trade_threats_from_public_information(
+    bot_points, cards_age, deck_card, cards_played, proposer_hand, response,
+):
+    proposer, bot_color = Color.RED, Color.BLUE
+    bot = Catanatron(bot_color)
+    game = _prepare_post_roll_game([SimplePlayer(proposer), bot], seed=11)
+    state = game.state
+    for color, points in ((proposer, 7), (bot_color, bot_points)):
+        key = player_key(state, color)
+        state.player_state[f"{key}_VICTORY_POINTS"] = points
+        state.player_state[f"{key}_ACTUAL_VICTORY_POINTS"] = points
+    if cards_age is not None:
+        proposer_key = player_key(state, proposer)
+        state.player_state[f"{proposer_key}_{deck_card}_IN_HAND"] = 2 - cards_played
+        if deck_card == VICTORY_POINT:
+            state.player_state[f"{proposer_key}_ACTUAL_VICTORY_POINTS"] += 2
+        purchase = ActionRecord(
+            Action(proposer, ActionType.BUY_DEVELOPMENT_CARD, deck_card), deck_card
+        )
+        state.action_records.extend([purchase, purchase])
+        state.action_records.extend(
+            ActionRecord(Action(proposer, ActionType.END_TURN, None), None)
+            for _ in range(cards_age)
+        )
+        state.action_records.extend(
+            ActionRecord(Action(proposer, ActionType.PLAY_KNIGHT_CARD, None), None)
+            for _ in range(cards_played)
+        )
+    _set_hand(game, proposer, proposer_hand)
+    _set_hand(game, bot_color, [0, 0, 1, 0, 2])
+
+    game.execute(Action(proposer, ActionType.OFFER_TRADE, (0, 0, 0, 1, 0, 0, 0, 0, 0, 1)))
+    assert bot.decide(game, game.playable_actions).action_type == response
 
 
 def test_full_three_step_domestic_trade_roundtrip():

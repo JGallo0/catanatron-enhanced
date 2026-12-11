@@ -4,7 +4,7 @@ import {
   localGetState,
   localPostAction,
 } from "./localEngine";
-import type { Color, GameState } from "./api.types";
+import type { Color, GameActionRecord, GameState } from "./api.types";
 
 afterEach(() => {
   localStorage.clear();
@@ -124,6 +124,58 @@ function advanceToPostRollHumanTurn(gameId: string): GameState {
 }
 
 describe("localEngine domestic P2P trade", () => {
+  test.each([
+    { botPoints: 7, turns: 1, hiddenCard: "KNIGHT", request: "ORE", expected: "ACCEPT_TRADE" },
+    { botPoints: 7, turns: 2, hiddenCard: "KNIGHT", request: "ORE", expected: "REJECT_TRADE" },
+    { botPoints: 7, turns: 2, hiddenCard: "VICTORY_POINT", request: "ORE", expected: "REJECT_TRADE" },
+    { botPoints: 3, turns: 0, hiddenCard: "KNIGHT", request: "ORE", expected: "REJECT_TRADE" },
+    { botPoints: 3, turns: 0, hiddenCard: "KNIGHT", request: "BRICK", expected: "ACCEPT_TRADE" },
+  ] as const)(
+    "hard bot considers public position (bot points=$botPoints, card age=$turns, asks=$request)",
+    ({ botPoints, turns, hiddenCard, request, expected }) => {
+      const gameId = localCreateGame({
+        players: ["HUMAN", "CATANATRON"],
+        mapTemplate: "BASE",
+        vpsToWin: 10,
+        discardLimit: 7,
+        friendlyRobber: false,
+      });
+      advanceToPostRollHumanTurn(gameId);
+      setHandsInLocalGame(gameId, {
+        RED: turns && hiddenCard === "VICTORY_POINT" ? [0, 0, 0, 3, 2] : [2, 0, 0, 3, 0],
+        BLUE: request === "ORE" ? [0, 0, 1, 0, 2] : [0, 2, 1, 0, 1],
+      });
+      const raw = JSON.parse(localStorage.getItem("catan_local_games_v1")!);
+      const state: GameState = raw[gameId].state;
+      const nodes = Object.values(state.nodes);
+      nodes.forEach((node, index) => {
+        node.color = index < 4 ? "RED" : index < (botPoints === 7 ? 8 : 6) ? "BLUE" : null;
+        node.building = index < 3 || (index >= 4 && index < (botPoints === 7 ? 7 : 5))
+          ? "CITY" : node.color ? "SETTLEMENT" : null;
+      });
+      state.edges.forEach((edge) => { edge.color = null; });
+      if (turns) {
+        const redKey = `P${state.colors.indexOf("RED")}`;
+        state.player_state[`${redKey}_${hiddenCard}_IN_HAND`] = 2;
+        for (let index = 0; index < 2; index++) {
+          state.action_records.push(
+            [["RED", "BUY_DEVELOPMENT_CARD", null], hiddenCard] as GameActionRecord
+          );
+        }
+        for (let index = 0; index < turns; index++) {
+          state.action_records.push([["RED", "END_TURN", null], null]);
+        }
+      }
+      localStorage.setItem("catan_local_games_v1", JSON.stringify(raw));
+      const waiting = localPostAction(gameId, ["RED", "OFFER_TRADE", request === "ORE"
+        ? [0, 0, 0, 1, 0, 0, 0, 0, 0, 1]
+        : [0, 0, 0, 1, 0, 0, 1, 0, 0, 0]]);
+      expect(waiting.current_prompt).toBe("DECIDE_TRADE");
+      const next = localPostAction(gameId);
+      expect(next.action_records.at(-1)?.[0][1]).toBe(expected);
+    }
+  );
+
   test.each([
     { points: 9, route: 0, knights: 0, trade: "road", expected: "REJECT_TRADE" },
     { points: 8, route: 4, knights: 0, trade: "road", expected: "REJECT_TRADE" },

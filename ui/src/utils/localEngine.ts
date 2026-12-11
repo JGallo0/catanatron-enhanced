@@ -60,8 +60,16 @@ import {
 const SEAT_COLORS: Color[] = ["RED", "BLUE", "ORANGE", "WHITE"];
 const RESOURCES: ResourceCard[] = ["WOOD", "BRICK", "SHEEP", "WHEAT", "ORE"];
 const ROAD_COST = [1, 1, 0, 0, 0];
+const SETTLEMENT_COST = [1, 1, 1, 1, 0];
+const CITY_COST = [0, 0, 0, 2, 3];
 const DEVELOPMENT_CARD_COST = [0, 0, 1, 1, 1];
 const STARTING_KNIGHT_COUNT = 14;
+const DEVELOPMENT_CARD_PLAYS = new Set([
+  "PLAY_KNIGHT_CARD",
+  "PLAY_MONOPOLY",
+  "PLAY_ROAD_BUILDING",
+  "PLAY_YEAR_OF_PLENTY",
+]);
 
 type NodeRef =
   | "NORTH"
@@ -2226,26 +2234,32 @@ function pickFromTopScored<T>(
   return scored[Math.floor(Math.random() * windowSize)].item;
 }
 
-function offerCanUnlockAward(
+function tradeCostEstimate(
   state: GameState,
   proposer: Color,
   offering: number[],
   asking: number[]
-): boolean {
-  const ps = state.player_state;
-  const key = pKey(state, proposer);
+) {
   const remainingCards =
-    (ps[`${key}_NUM_RESOURCES_IN_HAND`] ?? 0) -
+    (state.player_state[`${pKey(state, proposer)}_NUM_RESOURCES_IN_HAND`] ?? 0) -
     offering.reduce((sum, amount) => sum + amount, 0);
   // Bound what the proposed trade could buy without inspecting the opponent's hand.
-  const couldCompleteCost = (cost: number[]) => {
+  return (cost: number[]) => {
     const received = cost.reduce(
       (sum, needed, index) => sum + Math.min(needed, asking[index]), 0
     );
     const required = cost.reduce((sum, count) => sum + count, 0);
     return received > 0 && remainingCards + received >= required;
   };
+}
 
+function offerCanUnlockAward(
+  state: GameState,
+  proposer: Color,
+  couldCompleteCost: (cost: number[]) => boolean
+): boolean {
+  const ps = state.player_state;
+  const key = pKey(state, proposer);
   const armyHolder = state.colors.find((color) => ps[`${pKey(state, color)}_HAS_ARMY`]);
   const armySize = armyHolder ? ps[`${pKey(state, armyHolder)}_PLAYED_KNIGHT`] : 0;
   const playedKnights = state.colors.reduce(
@@ -2281,6 +2295,82 @@ function offerCanUnlockAward(
     );
     return computeLongestRoadForColor(simulatedEdges, state.nodes, proposer) >= requiredLength;
   });
+}
+
+function countOlderDevelopmentCards(state: GameState, color: Color): number {
+  // Count only public buys and plays, subtracting plays from the oldest
+  // possible cards to avoid overstating how many may still be held.
+  let turnsAgo = 0;
+  let plays = 0;
+  let oldCards = 0;
+  for (let index = state.action_records.length - 1; index >= 0; index--) {
+    const [[actor, type]] = state.action_records[index];
+    if (actor !== color) continue;
+    if (type === "END_TURN") {
+      turnsAgo++;
+    } else if (DEVELOPMENT_CARD_PLAYS.has(type)) {
+      plays++;
+    } else if (type === "BUY_DEVELOPMENT_CARD" && turnsAgo >= 2) {
+      if (plays > 0) {
+        plays--;
+      } else if (++oldCards === 2) {
+        break;
+      }
+    }
+  }
+  return oldCards;
+}
+
+function publicTradeRisk(
+  game: StoredLocalGame,
+  proposer: Color,
+  proposerVp: number,
+  pointsNeeded: number,
+  couldCompleteCost: (cost: number[]) => boolean
+): number {
+  const { state, nodeNeighbors } = game;
+  const ps = state.player_state;
+  const key = pKey(state, proposer);
+  const nextBest = Math.max(
+    ...state.colors
+      .filter((color) => color !== proposer)
+      .map((color) => ps[`${pKey(state, color)}_VICTORY_POINTS`] ?? 0)
+  );
+  const lead = proposerVp - nextBest;
+  const leaderPressure = proposerVp >= pointsNeeded ? Math.min(3, Math.max(0, lead - 1)) : 0;
+  const oldCards = pointsNeeded <= 4 ? countOlderDevelopmentCards(state, proposer) : 0;
+  const hiddenPointPressure = pointsNeeded <= oldCards + 2 ? 1.5 * oldCards : 0;
+  const pressure = leaderPressure + hiddenPointPressure;
+  if (!pressure) return 0;
+
+  if (offerCanUnlockAward(state, proposer, couldCompleteCost)) return pressure + 3.5;
+  const nodes = Object.values(state.nodes);
+  if (
+    couldCompleteCost(CITY_COST) &&
+    ps[`${key}_CITIES_AVAILABLE`] > 0 &&
+    nodes.some((node) => node.color === proposer && node.building === "SETTLEMENT")
+  ) {
+    return pressure + 3;
+  }
+  if (couldCompleteCost(SETTLEMENT_COST) && ps[`${key}_SETTLEMENTS_AVAILABLE`] > 0) {
+    const connectedNodes = getRoadConnectedNodes(state, proposer);
+    if (nodes.some((node) =>
+      node.building === null &&
+      connectedNodes.has(node.id) &&
+      (nodeNeighbors[node.id] || []).every(
+        (neighbor) => state.nodes[neighbor]?.building === null
+      )
+    )) {
+      return pressure + 2.5;
+    }
+  }
+  if (
+    couldCompleteCost(DEVELOPMENT_CARD_COST) &&
+    Object.values(state.development_listdeck ?? {}).some((count) => count > 0)
+  ) {
+    return pressure + 2;
+  }
+  return 0;
 }
 
 function chooseBotAction(game: StoredLocalGame): GameAction | null {
@@ -2326,14 +2416,18 @@ function chooseBotAction(game: StoredLocalGame): GameAction | null {
 
     if (botDifficulty === "hard") {
       const pointsNeeded = vpsToWin - proposerVp;
+      const couldCompleteCost = tradeCostEstimate(state, proposerColor, offering, asking);
       if (
         pointsNeeded <= 1 ||
-        (pointsNeeded === 2 && offerCanUnlockAward(state, proposerColor, offering, asking))
+        (pointsNeeded === 2 && offerCanUnlockAward(state, proposerColor, couldCompleteCost))
       ) return rejectAction;
       if (pointsNeeded === 2 && gain < 2.2) return rejectAction;
       const leaderPenalty =
         proposerVp >= vpsToWin - 2 ? 3.5 : proposerVp >= vpsToWin - 3 ? 1.5 : 0.0;
-      return gain - leaderPenalty >= 0.8 ? acceptAction : rejectAction;
+      const risk = publicTradeRisk(
+        game, proposerColor, proposerVp, pointsNeeded, couldCompleteCost
+      );
+      return gain - leaderPenalty - risk >= 0.8 ? acceptAction : rejectAction;
     }
 
     const leaderPenalty =
