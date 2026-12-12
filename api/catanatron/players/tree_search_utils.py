@@ -12,6 +12,7 @@ from catanatron.models.enums import (
     ActionRecord,
     ActionType,
 )
+from catanatron.players.trade_evaluator import public_win_distance
 from catanatron.state_functions import (
     get_player_buildings,
     get_dev_cards_in_hand,
@@ -167,6 +168,48 @@ def list_prunned_actions(game: Game):
         actions = prune_robber_actions(current_color, game, actions)
 
     return list(actions)
+
+
+def choose_hard_robber_action(game, actions):
+    """Rank legal placements and victims using only public information."""
+    state = game.state
+    actor = state.current_color()
+    distances = {
+        color: public_win_distance(state, color, game.vps_to_win)
+        for color in state.colors
+        if color != actor
+    }
+    threat = {
+        color: (4, 2.6, 1.8, 1.3, 1)[min(distance, 5) - 1]
+        for color, distance in distances.items()
+    }
+    hand_sizes = {
+        color: player_num_resource_cards(state, color) for color in distances
+    }
+    blocked_production = {}
+
+    def score(action):
+        coordinate, victim = action.value
+        if coordinate not in blocked_production:
+            tile = state.board.map.tiles[coordinate]
+            pips = 6 - abs(7 - tile.number) if tile.number is not None else 0
+            impact = 0
+            for node in tile.nodes.values():
+                building = state.board.buildings.get(node)
+                if building is not None:
+                    color, kind = building
+                    weight = -4 if color == actor else threat[color]
+                    impact += weight * (2 if kind == CITY else 1)
+            blocked_production[coordinate] = pips * impact
+
+        # One stolen card matters more to a close contender with a small hand.
+        # Keep this bonus small relative to the production denied by the tile.
+        steal = 0
+        if victim is not None and hand_sizes[victim] > 0:
+            steal = threat[victim] + 1 / hand_sizes[victim]
+        return blocked_production[coordinate] + steal
+
+    return max(actions, key=score)
 
 
 def prune_robber_actions(current_color, game, actions):

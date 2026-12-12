@@ -21,6 +21,7 @@ import type {
   LockedAvatarItem,
   MatchParticipant,
   MatchRecord,
+  MoveRobberAction,
   PlacedTile,
   ResourceCard,
   RoomState,
@@ -2147,7 +2148,7 @@ function scoreRobberActionForBot(
   state: GameState,
   botColor: Color,
   action: GameAction,
-  difficulty: BotDifficulty = "medium"
+  difficulty: "easy" | "medium"
 ): number {
   const [coord, victimColor] = action[2] as [TileCoordinate, Color | undefined];
   const tileEntry = state.tiles.find(
@@ -2155,7 +2156,6 @@ function scoreRobberActionForBot(
   );
   const pips = tileEntry ? tilePips(tileEntry.tile) : 0;
   const vpsToWin = state.game?.vps_to_win ?? 10;
-  const selfPenalty = difficulty === "hard" ? 120 : 80;
   let score = 0;
 
   for (const n of Object.values(state.nodes)) {
@@ -2171,18 +2171,12 @@ function scoreRobberActionForBot(
     if (!touches) continue;
     const weight = n.building === "CITY" ? 2 : 1;
     if (n.color === botColor) {
-      score -= selfPenalty * weight * Math.max(1, pips);
+      score -= 80 * weight * Math.max(1, pips);
     } else {
       const ok = pKey(state, n.color);
       const vp = state.player_state[`${ok}_VICTORY_POINTS`] ?? 0;
       const threat =
-        difficulty === "hard"
-          ? vp >= vpsToWin - 1
-            ? 4.0
-            : vp >= vpsToWin - 3
-              ? 2.2
-              : 1.0 + vp * 0.35
-          : difficulty === "easy"
+        difficulty === "easy"
             ? 1.0
             : vp >= vpsToWin - 2
               ? 2.5
@@ -2197,7 +2191,7 @@ function scoreRobberActionForBot(
     const victimCards = state.player_state[`${vk}_NUM_RESOURCES_IN_HAND`] ?? 0;
     const discardLimit = state.game?.discard_limit ?? 7;
     if (victimCards > 0) {
-      const vpFactor = difficulty === "hard" ? 2.4 : difficulty === "easy" ? 0.4 : 1.5;
+      const vpFactor = difficulty === "easy" ? 0.4 : 1.5;
       score += 8.0 + Math.min(victimCards, 12) * 1.4 + victimVp * vpFactor;
       if (victimCards > discardLimit) {
         score += 8.0;
@@ -2321,6 +2315,54 @@ function countOlderDevelopmentCards(state: GameState, color: Color): number {
   return oldCards;
 }
 
+function publicWinDistance(state: GameState, color: Color): number {
+  const points = state.player_state[`${pKey(state, color)}_VICTORY_POINTS`] ?? 0;
+  const needed = (state.game?.vps_to_win ?? 10) - points;
+  if (needed <= 1 || needed > 4) return Math.max(1, needed);
+  return Math.max(1, needed - countOlderDevelopmentCards(state, color));
+}
+
+function chooseHardRobberAction(
+  state: GameState,
+  actor: Color,
+  moves: MoveRobberAction[]
+): MoveRobberAction {
+  const threatByDistance = [4, 2.6, 1.8, 1.3, 1];
+  const threats = new Map(
+    state.colors.filter((color) => color !== actor).map((color) => [
+      color,
+      threatByDistance[Math.min(5, publicWinDistance(state, color)) - 1],
+    ])
+  );
+  const production = new Map<string, number>();
+
+  return pickFromTopScored(moves, ([, , [coordinate, victim]]) => {
+    const key = coordKey(coordinate);
+    let blocked = production.get(key);
+    if (blocked === undefined) {
+      const tile = state.tiles.find((placed) => coordKey(placed.coordinate) === key)?.tile;
+      blocked = 0;
+      if (tile?.type === "RESOURCE_TILE") {
+        for (const node of Object.values(state.nodes)) {
+          if (!node.color || !node.building) continue;
+          const adjacent = state.adjacent_tiles[node.id] || [];
+          if (!adjacent.some((a) => "id" in a && a.id === tile.id)) continue;
+          const threat = node.color === actor ? -4 : threats.get(node.color) ?? 0;
+          blocked += threat * (node.building === "CITY" ? 2 : 1) * tilePips(tile);
+        }
+      }
+      production.set(key, blocked);
+    }
+
+    // One stolen card matters more to a close contender with a small hand.
+    const color = victim as Color | undefined;
+    const hand = color
+      ? state.player_state[`${pKey(state, color)}_NUM_RESOURCES_IN_HAND`] ?? 0
+      : 0;
+    return blocked + (color && hand > 0 ? (threats.get(color) ?? 0) + 1 / hand : 0);
+  });
+}
+
 function publicTradeRisk(
   game: StoredLocalGame,
   proposer: Color,
@@ -2419,7 +2461,13 @@ function chooseBotAction(game: StoredLocalGame): GameAction | null {
       const couldCompleteCost = tradeCostEstimate(state, proposerColor, offering, asking);
       if (
         pointsNeeded <= 1 ||
-        (pointsNeeded === 2 && offerCanUnlockAward(state, proposerColor, couldCompleteCost))
+        (pointsNeeded === 2 && offerCanUnlockAward(state, proposerColor, couldCompleteCost)) ||
+        (
+          pointsNeeded <= 3 &&
+          Object.values(state.development_listdeck ?? {}).some((count) => count > 0) &&
+          couldCompleteCost(DEVELOPMENT_CARD_COST) &&
+          publicWinDistance(state, proposerColor) === 1
+        )
       ) return rejectAction;
       if (pointsNeeded === 2 && gain < 2.2) return rejectAction;
       const leaderPenalty =
@@ -2531,8 +2579,9 @@ function chooseBotAction(game: StoredLocalGame): GameAction | null {
   }
 
   // MOVE_ROBBER (from rolling 7 or playing Knight)
-  const moveRobber = playable.filter((a) => a[1] === "MOVE_ROBBER");
+  const moveRobber = playable.filter((a): a is MoveRobberAction => a[1] === "MOVE_ROBBER");
   if (moveRobber.length > 0) {
+    if (botDifficulty === "hard") return chooseHardRobberAction(state, botColor, moveRobber);
     return pickFromTopScored(
       moveRobber,
       (act) => scoreRobberActionForBot(state, botColor, act, botDifficulty),

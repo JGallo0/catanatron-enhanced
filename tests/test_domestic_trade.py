@@ -357,6 +357,41 @@ def test_hard_bot_evaluates_trade_threats_from_public_information(
     assert bot.decide(game, game.playable_actions).action_type == response
 
 
+@pytest.mark.parametrize("kept_card", [KNIGHT, VICTORY_POINT])
+@pytest.mark.parametrize(
+    "card_age, expected",
+    [(1, ActionType.ACCEPT_TRADE), (5, ActionType.REJECT_TRADE)],
+)
+def test_hard_bot_refuses_to_finance_a_potential_winning_development_draw(
+    kept_card, card_age, expected,
+):
+    bot = Catanatron(Color.BLUE)
+    game = _prepare_post_roll_game(
+        [SimplePlayer(Color.RED), bot, SimplePlayer(Color.ORANGE)], seed=11
+    )
+    state = game.state
+    proposer = player_key(state, Color.RED)
+    state.player_state[f"{proposer}_VICTORY_POINTS"] = 8
+    state.player_state[f"{proposer}_ACTUAL_VICTORY_POINTS"] = 8 + (kept_card == VICTORY_POINT)
+    state.player_state[f"{proposer}_{kept_card}_IN_HAND"] = 1
+    state.player_state[f"{player_key(state, Color.ORANGE)}_VICTORY_POINTS"] = 9
+    state.action_records.append(
+        ActionRecord(Action(Color.RED, ActionType.BUY_DEVELOPMENT_CARD, kept_card), kept_card)
+    )
+    state.action_records.extend(
+        ActionRecord(Action(Color.RED, ActionType.END_TURN, None), None)
+        for _ in range(card_age)
+    )
+    _set_hand(game, Color.RED, [0, 0, 1, 3, 0])
+    _set_hand(game, Color.BLUE, [0, 0, 0, 0, 4])
+    _set_hand(game, Color.ORANGE, [0, 0, 0, 0, 0])
+
+    game.execute(Action(Color.RED, ActionType.OFFER_TRADE, (0, 0, 0, 2, 0, 0, 0, 0, 0, 1)))
+    while state.current_color() != bot.color:
+        game.execute(game.playable_actions[0])
+    assert bot.decide(game, game.playable_actions).action_type == expected
+
+
 def test_full_three_step_domestic_trade_roundtrip():
     players = [
         SimplePlayer(Color.RED),

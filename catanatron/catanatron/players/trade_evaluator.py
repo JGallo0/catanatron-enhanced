@@ -117,6 +117,14 @@ def _older_development_cards(state, color):
     return old_cards
 
 
+def public_win_distance(state, color, vps_to_win):
+    """Estimate distance to victory from visible points and unplayed old cards."""
+    points_needed = vps_to_win - get_visible_victory_points(state, color)
+    if points_needed <= 1 or points_needed > 4:
+        return max(1, points_needed)
+    return max(1, points_needed - _older_development_cards(state, color))
+
+
 def _public_trade_risk(
     state, proposer_color, proposer_vp, points_needed, could_complete_cost
 ):
@@ -263,6 +271,11 @@ def evaluate_trade_decision(
             if points_needed <= 1 or (
                 points_needed == 2
                 and _offer_can_unlock_award(game.state, proposer_color, could_complete_cost)
+            ) or (
+                points_needed <= 3
+                and game.state.development_listdeck
+                and could_complete_cost(DEVELOPMENT_CARD_COST_FREQDECK)
+                and public_win_distance(game.state, proposer_color, game.vps_to_win) == 1
             ):
                 return reject_action
             public_risk = _public_trade_risk(
