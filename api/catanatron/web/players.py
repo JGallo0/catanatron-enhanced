@@ -8,13 +8,22 @@ request.
 
 from dataclasses import dataclass
 
+from catanatron.models.enums import ActionPrompt
 from catanatron.players.minimax import AlphaBetaPlayer
+from catanatron.players.tree_search_utils import choose_hard_robber_action
 from catanatron.players.value import ValueFunctionPlayer
 from catanatron.registry import REGISTRY
 
 
 class Catanatron(AlphaBetaPlayer):
     """Catanatron, the strongest builtin bot."""
+
+    protect_endgame_trades = True
+
+    def decide(self, game, playable_actions):
+        if game.state.current_prompt == ActionPrompt.MOVE_ROBBER and playable_actions:
+            return choose_hard_robber_action(game, playable_actions)
+        return super().decide(game, playable_actions)
 
     @dataclass(frozen=True)
     class Params(AlphaBetaPlayer.Params):

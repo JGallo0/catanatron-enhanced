@@ -1,8 +1,19 @@
 from unittest.mock import patch
 
+import pytest
+
 from catanatron.game import Game
 from catanatron.models.actions import generate_playable_actions
-from catanatron.models.enums import Action, ActionPrompt, ActionType
+from catanatron.models.enums import (
+    Action,
+    ActionPrompt,
+    ActionRecord,
+    ActionType,
+    CITY,
+    KNIGHT,
+    SETTLEMENT,
+    VICTORY_POINT,
+)
 from catanatron.models.player import Color, SimplePlayer
 from catanatron.players.minimax import AlphaBetaPlayer
 from catanatron.players.search import VictoryPointPlayer
@@ -16,6 +27,7 @@ from catanatron.state_functions import (
     player_key,
     player_num_resource_cards,
 )
+from catanatron.web.players import Catanatron
 
 
 def _set_hand(game: Game, color: Color, target):
@@ -136,6 +148,52 @@ def test_prune_robber_actions_evaluates_all_enemies_in_4p_game():
     robber_choices = [a for a in pruned if a.action_type == ActionType.MOVE_ROBBER]
     assert len(robber_choices) == 1
     assert robber_choices[0].value[1] == target_enemy
+
+
+@pytest.mark.parametrize("private_card", [KNIGHT, VICTORY_POINT])
+@pytest.mark.parametrize("card_age, victim", [(1, Color.BLUE), (3, Color.ORANGE)])
+def test_hard_robber_blocks_the_stronger_tile_and_steals_from_the_closest_threat(
+    private_card, card_age, victim,
+):
+    bot = Catanatron(Color.RED)
+    game = Game([bot, SimplePlayer(Color.BLUE), SimplePlayer(Color.ORANGE)], seed=19)
+    state = game.state
+    board = state.board
+    for color, points in [(Color.RED, 5), (Color.BLUE, 9), (Color.ORANGE, 8)]:
+        state.player_state[f"{player_key(state, color)}_VICTORY_POINTS"] = points
+    board.buildings.clear()
+    weak_coord, strong_coord = [
+        coord for coord, tile in board.map.land_tiles.items() if tile.resource
+    ][:2]
+    weak = board.map.land_tiles[weak_coord]
+    strong = board.map.land_tiles[strong_coord]
+    weak.number = 2
+    strong.number = 8
+    weak_node = next(node for node in weak.nodes.values() if node not in strong.nodes.values())
+    strong_nodes = [node for node in strong.nodes.values() if node not in weak.nodes.values()]
+    board.buildings[weak_node] = (Color.BLUE, SETTLEMENT)
+    board.buildings[strong_nodes[0]] = (Color.ORANGE, CITY)
+    board.buildings[strong_nodes[1]] = (Color.BLUE, SETTLEMENT)
+    _set_hand(game, Color.BLUE, [4, 1, 1, 1, 1])
+    _set_hand(game, Color.ORANGE, [1, 0, 0, 0, 0])
+    orange = player_key(state, Color.ORANGE)
+    state.player_state[f"{orange}_{private_card}_IN_HAND"] = 1
+    state.player_state[f"{orange}_ACTUAL_VICTORY_POINTS"] = 8 + (private_card == VICTORY_POINT)
+    purchase = ActionRecord(
+        Action(Color.ORANGE, ActionType.BUY_DEVELOPMENT_CARD, private_card), private_card
+    )
+    end_turn = ActionRecord(Action(Color.ORANGE, ActionType.END_TURN, None), None)
+    state.action_records.extend([purchase, *([end_turn] * card_age)])
+    state.current_prompt = ActionPrompt.MOVE_ROBBER
+    state.current_player_index = state.color_to_index[bot.color]
+    moves = [
+        Action(bot.color, ActionType.MOVE_ROBBER, (weak_coord, Color.BLUE)),
+        Action(bot.color, ActionType.MOVE_ROBBER, (strong_coord, Color.BLUE)),
+        Action(bot.color, ActionType.MOVE_ROBBER, (strong_coord, Color.ORANGE)),
+    ]
+    game.playable_actions = moves
+    chosen = bot.decide(game, moves)
+    assert chosen.value == (strong_coord, victim)
 
 
 def test_bots_discard_surplus_before_breaking_city_hand():
