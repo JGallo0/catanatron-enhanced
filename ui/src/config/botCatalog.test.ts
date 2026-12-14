@@ -21,6 +21,8 @@ import {
   resolveSeatAvatarProps,
 } from "./botCatalog";
 import { makeGameState } from "../test/fixtures";
+import { PLAYER_COLOR_META } from "./assetRegistry";
+import { BOT_AVATAR_PROFILES as REPUBLICA_BOT_AVATARS } from "./republicaBotCatalog";
 
 describe("botCatalog", () => {
   test("contains the exact 5 official bot names and matching avatar profiles", () => {
@@ -187,5 +189,20 @@ describe("botCatalog", () => {
       [3, "Guiri"],
     ]);
     expect(Array.from(prescan.usedNames)).toEqual(["Angeleri", "Guiri"]);
+  });
+
+  test("aligns Creitu outfit to red, Felire outfit to light green, and ORANGE seat to Verde claro", () => {
+    expect(PLAYER_COLOR_META.ORANGE.label).toBe("Verde claro");
+    expect(PLAYER_COLOR_META.ORANGE.primary).toBe("#4ADE80");
+
+    expect(BOT_AVATAR_PROFILES.Creitu.outfitColor).toBe("crimson");
+    expect(BOT_AVATAR_PROFILES.Creitu.colors?.outfitPrimary).toBe("#dc2626");
+    expect(BOT_AVATAR_PROFILES.Felire.outfitColor).toBe("emerald");
+    expect(BOT_AVATAR_PROFILES.Felire.colors?.outfitPrimary).toBe("#4ade80");
+
+    expect(REPUBLICA_BOT_AVATARS.Creitu.outfitColor).toBe("crimson");
+    expect(REPUBLICA_BOT_AVATARS.Creitu.colors?.outfitPrimary).toBe("#dc2626");
+    expect(REPUBLICA_BOT_AVATARS.Felire.outfitColor).toBe("emerald");
+    expect(REPUBLICA_BOT_AVATARS.Felire.colors?.outfitPrimary).toBe("#4ade80");
   });
 });

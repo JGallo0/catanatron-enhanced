@@ -67,7 +67,7 @@ describe("MatchSetupModal", () => {
       />
     );
 
-    await user.click(screen.getByRole("combobox", { name: /Jogador 4/i }));
+    await user.click(screen.getByRole("combobox", { name: /Jogador 3/i }));
     const roster = await screen.findByRole("listbox");
     expect(within(roster).queryByRole("option", { name: /Guiri/i })).not.toBeInTheDocument();
     await user.click(within(roster).getByRole("option", { name: /Cassão/ }));
@@ -116,10 +116,10 @@ describe("MatchSetupModal", () => {
     ).toHaveAttribute("aria-pressed", "true");
     expect(within(diffGroup).getByRole("button", { name: "Difícil" })).toBeInTheDocument();
 
-    // Lista os 5 perfis oficiais ao abrir o seletor do Jogador 4 (Guiri -> Angeleri)
-    // e bloqueia bots já usados em outros assentos (Creitu e Felire)
-    const seat4Select = screen.getByRole("combobox", { name: /Jogador 4/i });
-    await user.click(seat4Select);
+    // Lista os 5 perfis oficiais ao abrir o seletor do Jogador 2 (Guiri -> Angeleri)
+    // e bloqueia bots já usados em outros assentos (Creitu no Vermelho e Felire no Verde claro)
+    const seat2Select = screen.getByRole("combobox", { name: /Jogador 2/i });
+    await user.click(seat2Select);
     const listbox = await screen.findByRole("listbox");
     for (const bot of OFFICIAL_BOT_NAMES) {
       expect(within(listbox).getByText(bot)).toBeInTheDocument();
@@ -133,15 +133,15 @@ describe("MatchSetupModal", () => {
     await user.click(screen.getByRole("button", { name: /Iniciar Partida/i }));
 
     expect(createGame).toHaveBeenCalledWith({
-      players: ["HUMAN", "CATANATRON", "CATANATRON", "CATANATRON"],
+      players: ["CATANATRON", "CATANATRON", "CATANATRON", "HUMAN"],
       mapTemplate: "MINI",
       vpsToWin: 10,
       discardLimit: 7,
       friendlyRobber: false,
       diceMode: "random",
-      seatNamesList: ["Anfitrião", "Creitu", "Felire", "Angeleri"],
+      seatNamesList: ["Creitu", "Angeleri", "Felire", "Anfitrião"],
       hostName: "Anfitrião",
-      hostSeatIndex: 0,
+      hostSeatIndex: 3,
     });
     expect(onGameCreated).toHaveBeenCalledWith("game-abc");
   }, 15000);
@@ -157,7 +157,7 @@ describe("MatchSetupModal", () => {
         status: "WAITING",
         game_id: null,
         is_host: true,
-        my_color: "RED",
+        my_color: "WHITE",
         config: {
           map_template: "TOURNAMENT",
           vps_to_win: 10,
@@ -176,7 +176,7 @@ describe("MatchSetupModal", () => {
         availablePlayers={DEFAULT_PLAYERS}
         defaultHostName="João"
         account={{
-          username: "joao",
+          username: "barrosgallo",
           display_name: "João",
           auth_token: "sess_joao",
         }}
@@ -187,10 +187,14 @@ describe("MatchSetupModal", () => {
 
     expect(screen.getByLabelText(/Seu Apelido na Mesa/i)).toHaveValue("João");
 
-    // Padrão em sala online traz 1 Assento livre no Jogador 2
+    // Padrão em sala online: Vermelho=Creitu, Azul=Assento livre, Verde claro=Felire, Branco=Host (João)
+    expect(screen.getByRole("combobox", { name: /Jogador 1/i })).toHaveTextContent("Creitu");
     expect(screen.getByRole("combobox", { name: /Jogador 2/i })).toHaveTextContent(
       OPEN_SEAT_LABEL
     );
+    expect(screen.getByRole("combobox", { name: /Jogador 3/i })).toHaveTextContent("Felire");
+    expect(screen.getByRole("combobox", { name: /Jogador 4/i })).toHaveTextContent(/João/i);
+    expect(screen.getByText("VERDE CLARO")).toBeInTheDocument();
 
     // Move "Assento livre" para o Jogador 3 e coloca Jaó no Jogador 2
     await user.click(screen.getByRole("combobox", { name: /Jogador 2/i }));
@@ -212,12 +216,12 @@ describe("MatchSetupModal", () => {
 
     expect(createRoom).toHaveBeenCalledWith({
       hostName: "João",
-      players: ["HUMAN", "W", "HUMAN", "W"],
+      players: ["W", "W", "HUMAN", "HUMAN"],
       seats: [
-        { player_key: "HUMAN", player_name: "João", is_host: true },
+        { player_key: "W", player_name: "Creitu", is_host: false },
         { player_key: "W", player_name: "Jaó", is_host: false },
         { player_key: "HUMAN", player_name: "Assento livre", is_host: false },
-        { player_key: "W", player_name: "Felire", is_host: false },
+        { player_key: "HUMAN", player_name: "João", is_host: true },
       ],
       botDifficulty: "easy",
       botSpeed: "normal",
@@ -231,6 +235,31 @@ describe("MatchSetupModal", () => {
     expect(localStorage.getItem("catan_room_token_K7M4P9")).toBe("seat-tok-1");
     expect(onRoomCreated).toHaveBeenCalledWith("K7M4P9");
   }, 15000);
+
+  test("assigns Angelim to Blue and leaves White open when Angelim creates a room", async () => {
+    render(
+      <MatchSetupModal
+        mode="room"
+        onClose={vi.fn()}
+        availablePlayers={DEFAULT_PLAYERS}
+        defaultHostName="Angelim"
+        account={{
+          username: "angelimcatan",
+          display_name: "Angelim",
+          auth_token: "sess_angelim",
+        }}
+        onGameCreated={vi.fn()}
+        onRoomCreated={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole("combobox", { name: /Jogador 1/i })).toHaveTextContent("Creitu");
+    expect(screen.getByRole("combobox", { name: /Jogador 2/i })).toHaveTextContent(/Angelim/i);
+    expect(screen.getByRole("combobox", { name: /Jogador 3/i })).toHaveTextContent("Felire");
+    expect(screen.getByRole("combobox", { name: /Jogador 4/i })).toHaveTextContent(
+      OPEN_SEAT_LABEL
+    );
+  });
 
   test("resets players and difficulty cleanly when switching mode between room and solo", async () => {
     const user = userEvent.setup();
@@ -266,28 +295,31 @@ describe("MatchSetupModal", () => {
 
     expect(screen.queryByLabelText(/Seu Apelido na Mesa/i)).not.toBeInTheDocument();
     expect(screen.queryByText(new RegExp(OPEN_SEAT_LABEL, "i"))).not.toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: /Jogador 2/i })).toHaveTextContent(
+    expect(screen.getByRole("combobox", { name: /Jogador 1/i })).toHaveTextContent(
       "Creitu"
+    );
+    expect(screen.getByRole("combobox", { name: /Jogador 2/i })).toHaveTextContent(
+      "Guiri"
     );
     expect(screen.getByRole("combobox", { name: /Jogador 3/i })).toHaveTextContent(
       "Felire"
     );
     expect(screen.getByRole("combobox", { name: /Jogador 4/i })).toHaveTextContent(
-      "Guiri"
+      /Anfitrião/i
     );
 
     await user.click(screen.getByRole("button", { name: /Iniciar Partida/i }));
 
     expect(createGame).toHaveBeenCalledWith({
-      players: ["HUMAN", "F", "F", "F"],
+      players: ["F", "F", "F", "HUMAN"],
       mapTemplate: "BASE",
       vpsToWin: 10,
       discardLimit: 7,
       friendlyRobber: false,
       diceMode: "random",
-      seatNamesList: ["Anfitrião", "Creitu", "Felire", "Guiri"],
+      seatNamesList: ["Creitu", "Guiri", "Felire", "Anfitrião"],
       hostName: "Anfitrião",
-      hostSeatIndex: 0,
+      hostSeatIndex: 3,
     });
     expect(onGameCreated).toHaveBeenCalledWith("game-solo-reset");
   }, 15000);

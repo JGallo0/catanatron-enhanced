@@ -132,7 +132,7 @@ def prescan_requested_bot_names(
             used.add(clean)
     return chosen, used
 
-BOT_AVATAR_BY_NAME: dict[str, dict[str, str]] = {
+BOT_AVATAR_BY_NAME: dict[str, dict[str, object]] = {
     "Creitu": {
         "skin": "warm",
         "eyes": "sharp",
@@ -141,7 +141,8 @@ BOT_AVATAR_BY_NAME: dict[str, dict[str, str]] = {
         "beard": "goatee",
         "hat": "captain",
         "outfit": "captain",
-        "outfitColor": "royal",
+        "outfitColor": "crimson",
+        "colors": {"outfitPrimary": "#dc2626"},
         "background": "ocean",
         "frame": "bronze",
     },
@@ -154,6 +155,7 @@ BOT_AVATAR_BY_NAME: dict[str, dict[str, str]] = {
         "hat": "explorer",
         "outfit": "settler",
         "outfitColor": "emerald",
+        "colors": {"outfitPrimary": "#4ade80"},
         "background": "forest",
         "frame": "bronze",
     },
@@ -224,7 +226,7 @@ def official_bot_names(edition: str) -> tuple[str, ...]:
     return REPUBLICA_BOT_NAMES if edition == REPUBLICA else OFFICIAL_BOT_NAMES
 
 
-def bot_avatars(edition: str) -> dict[str, dict[str, str]]:
+def bot_avatars(edition: str) -> dict[str, dict[str, object]]:
     return REPUBLICA_BOT_AVATARS if edition == REPUBLICA else BOT_AVATAR_BY_NAME
 
 
@@ -2331,7 +2333,7 @@ def login_with_google_claims(
 COLOR_LABELS_PT = {
     "RED": "Vermelho",
     "BLUE": "Azul",
-    "ORANGE": "Laranja",
+    "ORANGE": "Verde claro",
     "WHITE": "Branco",
 }
 

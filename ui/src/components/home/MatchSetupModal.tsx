@@ -69,11 +69,27 @@ export type MatchSetupModalProps = {
 
 type SeatSelection = "HOST" | "OPEN" | `BOT:${string}`;
 
-function defaultSeatsForMode(mode: MatchSetupMode, botNames: readonly string[]): SeatSelection[] {
+function isAngelimAccount(username?: string | null): boolean {
+  const clean = (username ?? "").trim().toLowerCase();
+  return clean === "angelimcatan" || clean === "angelim";
+}
+
+function defaultSeatsForMode(
+  mode: MatchSetupMode,
+  botNames: readonly string[],
+  accountUsername?: string | null
+): SeatSelection[] {
   const [first, second, third] = botNames;
-  return mode === "room"
-    ? ["HOST", "OPEN", `BOT:${first}`, `BOT:${second}`]
-    : ["HOST", `BOT:${first}`, `BOT:${second}`, `BOT:${third}`];
+  const angelim = isAngelimAccount(accountUsername);
+  if (mode === "room") {
+    // Ordem padrão das cores: RED=Creitu, BLUE=Angelim (OPEN/HOST), ORANGE(Verde claro)=Felire, WHITE=João Gallo (HOST/OPEN)
+    return angelim
+      ? [`BOT:${first}`, "HOST", `BOT:${second}`, "OPEN"]
+      : [`BOT:${first}`, "OPEN", `BOT:${second}`, "HOST"];
+  }
+  return angelim
+    ? [`BOT:${first}`, "HOST", `BOT:${second}`, `BOT:${third}`]
+    : [`BOT:${first}`, `BOT:${third}`, `BOT:${second}`, "HOST"];
 }
 
 function nextUnusedBot(seats: SeatSelection[], botNames: readonly string[], excludeIdx = -1): string {
@@ -124,7 +140,7 @@ export default function MatchSetupModal({
     )
   );
   const [seats, setSeats] = useState<SeatSelection[]>(() =>
-    defaultSeatsForMode(mode, botNames)
+    defaultSeatsForMode(mode, botNames, account?.username)
   );
   const { skin: pieceSkin, setSkin: setPieceSkin } = usePieceSkin();
   const { skin: boardSkin, changeSkin: setBoardSkin, skins: boardSkins } = useBoardSkin();
@@ -145,21 +161,29 @@ export default function MatchSetupModal({
   const adjustSeatsForHumanCount = (targetHumans: number) => {
     setSeats((current) => {
       const clamped = Math.max(2, Math.min(4, targetHumans));
-      const next: SeatSelection[] = ["HOST"];
-      for (let i = 1; i < clamped; i++) {
-        next.push("OPEN");
+      const hostIdx = isAngelimAccount(account?.username) ? 1 : 3;
+      const openPriority = hostIdx === 1 ? [3, 0, 2] : [1, 0, 2];
+      const next: Array<SeatSelection | null> = [null, null, null, null];
+      next[hostIdx] = "HOST";
+      let openNeeded = clamped - 1;
+      for (const idx of openPriority) {
+        if (openNeeded <= 0) break;
+        next[idx] = "OPEN";
+        openNeeded -= 1;
       }
       const existingBots = current.filter((s) => s.startsWith("BOT:"));
       let botCursor = 0;
-      while (next.length < 4) {
+      for (let i = 0; i < 4; i++) {
+        if (next[i] !== null) continue;
         const candidate = existingBots[botCursor++];
         if (candidate && !next.includes(candidate)) {
-          next.push(candidate);
+          next[i] = candidate;
         } else {
-          next.push(`BOT:${nextUnusedBot(next, botNames)}`);
+          const filled = next.filter((s): s is SeatSelection => s !== null);
+          next[i] = `BOT:${nextUnusedBot(filled, botNames)}`;
         }
       }
-      return next;
+      return next as SeatSelection[];
     });
   };
 
@@ -167,14 +191,14 @@ export default function MatchSetupModal({
     if (!mode) return;
     setErrorMsg("");
     setSubmitting(false);
-    setSeats(defaultSeatsForMode(mode, botNames));
+    setSeats(defaultSeatsForMode(mode, botNames, account?.username));
     setBotDifficulty("medium");
     setBotSpeed(mode === "solo" ? getSavedGameSpeed() : "normal");
     setDiceMode("random");
     setFriendlyRobber(false);
     setRoomRankingMode("general");
     setSelectedLeagueId("");
-  }, [mode, botNames]);
+  }, [mode, botNames, account?.username]);
 
   useEffect(() => {
     if (isRepublica || mode !== "room" || !account?.username) {

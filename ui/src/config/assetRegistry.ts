@@ -203,12 +203,12 @@ export const PLAYER_COLOR_META: Record<Color, PlayerColorMeta> = {
   },
   ORANGE: {
     id: "ORANGE",
-    label: "Laranja",
-    primary: "#F59E0B",
-    secondary: "#FDE68A",
-    dark: "#92400E",
-    glow: "rgba(245, 158, 11, 0.45)",
-    textOnFill: "#1E293B",
+    label: "Verde claro",
+    primary: "#4ADE80",
+    secondary: "#BBF7D0",
+    dark: "#15803D",
+    glow: "rgba(74, 222, 128, 0.45)",
+    textOnFill: "#052E16",
   },
   WHITE: {
     id: "WHITE",
@@ -319,7 +319,7 @@ export const DEV_CARD_META_EN: Record<DevCardType, DevCardMeta> = {
 export const PLAYER_COLOR_META_EN: Record<Color, PlayerColorMeta> = {
   RED: { ...PLAYER_COLOR_META.RED, label: "Red" },
   BLUE: { ...PLAYER_COLOR_META.BLUE, label: "Blue" },
-  ORANGE: { ...PLAYER_COLOR_META.ORANGE, label: "Orange" },
+  ORANGE: { ...PLAYER_COLOR_META.ORANGE, label: "Light Green" },
   WHITE: { ...PLAYER_COLOR_META.WHITE, label: "White" },
 };
 

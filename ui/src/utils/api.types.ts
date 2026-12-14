@@ -304,8 +304,11 @@ export type AvatarConfig = {
     | "outfitColor"
     | "background"
     | "frame"
+    | "colors"
   >
->;
+> & {
+  colors?: Partial<AvatarColors>;
+};
 
 export type SeatAvatarMeta = {
   seat_kind: "USER" | "GUEST" | "BOT";

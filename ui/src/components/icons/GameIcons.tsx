@@ -1042,11 +1042,11 @@ function getPiecePalette(color: Color): PiecePalette {
       };
     case "ORANGE":
       return {
-        light: "#FEF08A",
-        main: "#F59E0B",
-        shade: "#D97706",
-        deep: "#78350F",
-        outline: "#451A03",
+        light: "#DCFCE7",
+        main: "#4ADE80",
+        shade: "#22C55E",
+        deep: "#15803D",
+        outline: "#052E16",
         trim: "#FFFFFF",
       };
     case "WHITE":

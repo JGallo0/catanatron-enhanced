@@ -263,7 +263,8 @@ export const BOT_AVATAR_PROFILES: Record<OfficialBotName, AvatarConfig> = {
     beard: "goatee",
     hat: "captain",
     outfit: "captain",
-    outfitColor: "royal",
+    outfitColor: "crimson",
+    colors: { outfitPrimary: "#dc2626" },
     background: "ocean",
     frame: "bronze",
   },
@@ -276,6 +277,7 @@ export const BOT_AVATAR_PROFILES: Record<OfficialBotName, AvatarConfig> = {
     hat: "explorer",
     outfit: "settler",
     outfitColor: "emerald",
+    colors: { outfitPrimary: "#4ade80" },
     background: "forest",
     frame: "bronze",
   },
@@ -393,7 +395,7 @@ export function pickBotNameDeterministic(
 }
 
 const LEGACY_COLOR_NAME_RE =
-  /^(bot|ia\s*\(.*\)|mestre da ilha.*|vermelho|azul|laranja|branco|red|blue|orange|white|bot\s+(vermelho|azul|laranja|branco))$/i;
+  /^(bot|ia\s*\(.*\)|mestre da ilha.*|vermelho|azul|laranja|verde claro|branco|red|blue|orange|light green|white|bot\s+(vermelho|azul|laranja|verde claro|branco))$/i;
 
 export function resolveBotDisplayName(
   gameState: Pick<GameState, "colors" | "bot_colors" | "seat_names">,

@@ -6,6 +6,12 @@ Este documento consolida **todo o histórico, arquitetura, decisões de design e
 
 ## 1. Visão Geral e Objetivos
 
+### Migração definitiva para contas Google, cores padrão da mesa e roupas de Creitu/Felire — 14/12/2026
+- **Contas unificadas na produção (`ILHA_DATABASE_URL` no Neon):** Contas legadas `joão` e `angelim` migradas definitivamente para `barrosgallo` (`barrosgallo@gmail.com`) e `angelimcatan` (`angelimcatan@gmail.com`, com avatar 3D antigo preservado e todas as 25 partidas / 23 Multiplayer ranqueadas unificadas); `REPUBLICA_ALLOWED_EMAILS`, `REPUBLICA_LEGACY_ACCOUNTS` e `REPUBLICA_ARCHIVE_CUTOFF` atualizados na Vercel.
+- **Paleta visual do 3º assento (`ORANGE` → Verde claro):** Mantida a chave interna `"ORANGE"` no motor Catanatron/banco para 100% de compatibilidade, com apresentação visual e rótulo **Verde claro** (`#4ADE80` / `#22C55E` / `#15803D`) nas peças 3D (`GameIcons.tsx`), `PLAYER_COLOR_META` (`assetRegistry.ts`), SCSS (`variables.scss`, `MatchSetupModal.scss`) e `COLOR_LABELS_PT` (`models.py`).
+- **Ordem padrão de cores na mesa (`MatchSetupModal.tsx`):** `RED` = **Creitu**, `BLUE` = **Angelim** (`OPEN` quando João cria; `HOST` quando Angelim cria), `ORANGE` (Verde claro) = **Felire**, `WHITE` = **João Gallo** (`HOST` padrão; `OPEN` quando Angelim cria), preservando o mesmo alinhamento ao ajustar assentos de Liga.
+- **Roupas coordenadas de Creitu e Felire (`botCatalog.ts`, `republicaBotCatalog.ts`, `models.py` + espelho `api/`):** **Creitu** com roupa principal vermelha (`outfitColor: "crimson"`, `colors.outfitPrimary: "#dc2626"`) e **Felire** com roupa principal verde claro (`outfitColor: "emerald"`, `colors.outfitPrimary: "#4ade80"`).
+
 ### Sistema de Rankings por Temporada, Bots Oficiais, Pontos Corridos e Títulos — 04/12/2026
 - **Temporadas anuais (Horário de Brasília `America/Sao_Paulo`, UTC-3):**
   - `test` (**Temporada Teste**): todas as partidas concluídas até `31/12/2026 23:59:59 BRT` (`finished_at <= 1798772399`).
