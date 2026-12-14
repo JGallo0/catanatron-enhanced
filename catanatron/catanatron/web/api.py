@@ -88,6 +88,7 @@ from catanatron.web.models import (
 )
 from catanatron.serialization import action_from_json, web_view
 from catanatron.state import VALID_DICE_MODES
+from catanatron.models.enums import ActionPrompt, ActionType
 from catanatron.models.player import Color
 from catanatron.game import Game
 from catanatron.models.map import MapType, build_map
@@ -141,6 +142,7 @@ def _enrich_view_with_seats(game: Game, view: dict) -> dict:
         edition_avatars = bot_avatars(edition)
         if stored_game is not None:
             seat_meta = load_game_seat_metadata(stored_game)
+            view["trade_auto_decline_colors"] = sorted(_trade_auto_decline_colors(stored_game))
 
         room = get_room_by_game_id(game.id)
         if room is not None:
@@ -1676,7 +1678,11 @@ def get_game_endpoint(game_id, state_index):
                     paused_matches = True
                     if req_paused is not None:
                         paused_matches = ("1" if is_game_paused(game_id) else "0") == req_paused
-                    if taken_matches and paused_matches:
+                    req_auto_decline = request.args.get("trade_auto_decline")
+                    auto_decline_matches = req_auto_decline is None or req_auto_decline == ",".join(
+                        sorted(_trade_auto_decline_colors(stored))
+                    )
+                    if taken_matches and paused_matches and auto_decline_matches:
                         return Response(
                             response=json.dumps(
                                 {
@@ -1700,6 +1706,62 @@ def get_game_endpoint(game_id, state_index):
         mimetype="application/json",
         headers=no_store_headers,
     )
+
+
+def _trade_auto_decline_colors(stored: StoredGame) -> set[str]:
+    return set(filter(None, (stored.trade_auto_decline or "").split(",")))
+
+
+def _apply_automatic_trade_declines(game: Game, colors: set[str]) -> None:
+    while (
+        game.state.current_prompt == ActionPrompt.DECIDE_TRADE
+        and game.state.current_color().value in colors
+        and not game.state.current_player().is_bot
+    ):
+        reply = next(
+            action for action in game.playable_actions
+            if action.action_type == ActionType.REJECT_TRADE
+        )
+        game.execute(reply)
+
+
+@bp.route("/games/<string:game_id>/trade-preferences", methods=["PATCH"])
+def patch_trade_preferences(game_id: str):
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or type(body.get("auto_decline")) is not bool:
+        abort(400, description="Informe se deseja recusar trocas automaticamente.")
+    color = body.get("color")
+    if not isinstance(color, str) or color.upper() not in Color.__members__:
+        abort(400, description="Informe seu assento na partida.")
+
+    stored = db.session.get(StoredGame, game_id, populate_existing=True, with_for_update=True)
+    if stored is None:
+        abort(404, description="Partida não encontrada.")
+    seat_meta = load_game_seat_metadata(stored)
+    caller = authorize_seat_caller(
+        stored,
+        seat_meta,
+        preferred_color=color.upper(),
+        auth_user=resolve_user_from_token(_extract_auth_token()),
+        seat_token=_extract_seat_token(),
+    )
+    if caller is None or seat_meta[caller].get("taken_over_by_bot"):
+        abort(403, description="Apenas você pode alterar esta preferência no seu assento.")
+
+    game = get_game_state(game_id)
+    if game.winning_color() is not None:
+        abort(409, description="A partida já terminou.")
+    if is_game_paused(game_id) or get_disconnected_human_seats(game_id):
+        abort(409, description="A partida precisa estar em andamento para alterar esta preferência.")
+    colors = _trade_auto_decline_colors(stored)
+    if body["auto_decline"]:
+        colors.add(caller)
+    else:
+        colors.discard(caller)
+    stored.trade_auto_decline = ",".join(sorted(colors))
+    _apply_automatic_trade_declines(game, colors)
+    upsert_game_state(game)
+    return jsonify(_enrich_view_with_seats(game, web_view(game, caller)))
 
 
 @bp.route("/games/<string:game_id>/actions", methods=["POST"])
@@ -1731,6 +1793,9 @@ def post_action_endpoint(game_id):
             if verified_color:
                 touch_seat_heartbeat(game_id, verified_color)
 
+    stored = db.session.get(StoredGame, game_id, populate_existing=True, with_for_update=True)
+    if stored is None:
+        abort(404, description="Partida não encontrada.")
     disconnected = get_disconnected_human_seats(game_id)
     if disconnected:
         return jsonify({
@@ -1759,6 +1824,13 @@ def post_action_endpoint(game_id):
             mimetype="application/json",
         )
 
+    if (
+        isinstance(parsed_json, list) and len(parsed_json) == 3
+        and parsed_json[1] in ("ACCEPT_TRADE", "REJECT_TRADE")
+        and action_from_json(parsed_json) not in game.playable_actions
+    ):
+        abort(409, description="A proposta já mudou. Confira as respostas da mesa.")
+
     # The proposer may withdraw an offer while the current responder is a bot.
     is_cancel_request = (
         isinstance(parsed_json, list)
@@ -1767,11 +1839,11 @@ def post_action_endpoint(game_id):
     )
     if body_is_empty or (game.state.current_player().is_bot and not is_cancel_request):
         game.play_tick()
-        upsert_game_state(game)
     else:
         action = action_from_json(parsed_json)
         game.execute(action)
-        upsert_game_state(game)
+    _apply_automatic_trade_declines(game, _trade_auto_decline_colors(stored))
+    upsert_game_state(game)
 
     if game.winning_color() is not None:
         record_completed_match(game)

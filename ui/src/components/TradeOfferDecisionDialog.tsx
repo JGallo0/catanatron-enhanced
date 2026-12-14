@@ -214,11 +214,8 @@ export default function TradeOfferDecisionDialog({
     >
       <header className="trade-decision-panel__header">
         <div className="trade-decision-panel__title">
-          {t("🤝 Proposta de Troca Recebida", "🤝 Incoming Trade Offer")}
+          {t("Proposta de Troca Recebida", "Incoming Trade Offer")}
         </div>
-        <small className="trade-decision-panel__subtitle">
-          {t(`${proposerName} propôs uma negociação com você`, `${proposerName} proposed a trade with you`)}
-        </small>
       </header>
 
       <div className="trade-decision-panel__body">
@@ -235,12 +232,7 @@ export default function TradeOfferDecisionDialog({
           />
           <div className="trade-decision-proposer__info">
             <strong>{proposerName}</strong>
-            <span>
-              {t(
-                "Deseja trocar cartas com você agora",
-                "Wants to trade cards with you now"
-              )}
-            </span>
+
           </div>
         </div>
 
@@ -311,7 +303,7 @@ export default function TradeOfferDecisionDialog({
           >
             <div className="trade-counter-box__head">
               <strong>
-                ⚖️ {t("Sugerir Contraproposta", "Suggest Counter-offer")}
+                {t("Sugerir contraproposta", "Suggest counter-offer")}
               </strong>
               <span>
                 {t(
@@ -465,7 +457,7 @@ export default function TradeOfferDecisionDialog({
             )
           }
         >
-          ❌ {t("Recusar", "Decline")}
+          {t("Recusar", "Decline")}
         </Button>
         <Button
           size="small"
@@ -474,7 +466,7 @@ export default function TradeOfferDecisionDialog({
           onClick={() => acceptAction && runAction(acceptAction)}
           className="catan-btn-primary"
         >
-          ✅ {t("Aceitar Troca", "Accept")}
+          {t("Aceitar troca", "Accept")}
         </Button>
       </footer>
     </aside>,

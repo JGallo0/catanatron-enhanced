@@ -16,6 +16,7 @@ import {
   sendGameHeartbeat,
   sendGameMessage,
   setPerspective,
+  setTradeAutoDecline,
 } from "../utils/apiClient";
 import { dispatchSnackbar } from "../components/Snackbar";
 import { setLanguage } from "../i18n";
@@ -63,6 +64,7 @@ vi.mock("../utils/apiClient", () => ({
   postAction: vi.fn(),
   getMctsAnalysis: vi.fn(),
   setPerspective: vi.fn(),
+  setTradeAutoDecline: vi.fn(),
   getGameMessages: vi.fn().mockResolvedValue([]),
   sendGameMessage: vi.fn(),
   sendGameHeartbeat: vi.fn().mockResolvedValue({
@@ -405,6 +407,48 @@ test("keeps the trade center open from the offer through confirmation with a cho
   await waitFor(() => expect(screen.queryByRole("dialog", { name: /Central de Negociação/i })).not.toBeInTheDocument());
 }, 15000);
 
+test("keeps the table offer and both replies visible after turning on automatic refusal", async () => {
+  const bundle: TradeOfferTuple = [1, 0, 0, 0, 0, 0, 0, 0, 1, 0];
+  const offer: OfferTradeAction = ["RED", "OFFER_TRADE", bundle];
+  const reply = [...bundle, 0] as const;
+  const before = makeGameState({
+    colors: ["RED", "BLUE", "ORANGE"],
+    bot_colors: [],
+    seat_names: { RED: "Ana", BLUE: "João", ORANGE: "Beto" },
+    current_color: "BLUE",
+    current_turn_index: 0,
+    current_prompt: "DECIDE_TRADE",
+    current_trade: [...reply],
+    is_resolving_trade: true,
+    action_records: [[offer, null]],
+    current_playable_actions: [["BLUE", "REJECT_TRADE", [...reply]]],
+  });
+  const after = makeGameState({
+    ...before,
+    state_index: before.state_index + 2,
+    current_color: "RED",
+    current_prompt: "DECIDE_ACCEPTEES",
+    trade_auto_decline_colors: ["BLUE"],
+    action_records: [...before.action_records, [["BLUE", "REJECT_TRADE", [...reply]], null], [["ORANGE", "ACCEPT_TRADE", [...reply]], null]],
+  });
+  vi.mocked(getState).mockResolvedValue(before);
+  vi.mocked(setTradeAutoDecline).mockResolvedValue(after);
+  renderGameScreen({ initialEntry: "/games/game-123?seat=BLUE" });
+
+  const toggle = await screen.findByRole("switch", { name: "Recusar trocas automaticamente" });
+  expect(toggle).not.toBeChecked();
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle).toBeChecked());
+  expect(setTradeAutoDecline).toHaveBeenCalledWith("game-123", "BLUE", true);
+  expect(postAction).not.toHaveBeenCalled();
+  const offerStatus = screen.getByRole("status", { name: "Proposta da mesa" });
+  expect(offerStatus).toHaveTextContent("Madeira");
+  expect(offerStatus).toHaveTextContent("Trigo");
+  expect(screen.getByLabelText("João recusou a troca")).toHaveTextContent("Recusou");
+  expect(screen.getByLabelText("Beto aceitou a troca")).toHaveTextContent("Aceitou");
+  expect(screen.queryByRole("dialog", { name: /Proposta de Troca Recebida/i })).not.toBeInTheDocument();
+});
+
 test("shows trade replies together below the corresponding player cards", async () => {
   const bundle: TradeOfferTuple = [1, 0, 0, 0, 0, 0, 0, 0, 1, 0];
   const before = makeGameState({
@@ -450,7 +494,7 @@ test("shows trade replies together below the corresponding player cards", async 
   expect(screen.getByTestId("state-index")).toHaveTextContent("14");
   expect(botSlot("ORANGE").getByText("Recusou")).toBeInTheDocument();
   expect(botSlot("WHITE").queryByText("Aceitou")).not.toBeInTheDocument();
-  expect(container.querySelector(".action-spotlight-toast")?.textContent).not.toMatch(/Felire.*recus/i);
+  expect(container.querySelector(".action-spotlight-toast")?.textContent ?? "").not.toMatch(/Felire.*recus/i);
   expect(snackbar.enqueueSnackbar).not.toHaveBeenCalledWith(
     expect.stringMatching(/Felire.*recus/i), expect.anything()
   );

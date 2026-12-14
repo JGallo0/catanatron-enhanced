@@ -48,7 +48,7 @@ type TradeModalProps = {
   canOfferDomesticTrade?: boolean;
   reviewingActiveOffer?: boolean;
   canTradeMaritime?: boolean;
-  onExecuteTrade: (action: GameAction) => Promise<void> | void;
+  onExecuteTrade: (action: GameAction) => Promise<GameState | void> | void;
 };
 
 function getOpponentResourceCount(gameState: GameState, color: Color): number {
@@ -310,7 +310,11 @@ export default function TradeModal({
     setSubmitting(true);
     setTradeError(null);
     try {
-      await onExecuteTrade(action);
+      const next = await onExecuteTrade(action);
+      if (action[1] === "OFFER_TRADE" && next) {
+        const index = findLatestTradeOffer(next.action_records, effectiveColor);
+        if (index >= records.length) setTrackedOffer(index);
+      }
       if (action[1] === "CONFIRM_TRADE" || action[1] === "MARITIME_TRADE") {
         handleClose();
         return;
@@ -350,13 +354,7 @@ export default function TradeModal({
       }}
     >
       <DialogTitle className="catan-modal-title">
-        <span>⚖️ {t("Central de Negociação", "Trade Center")}</span>
-        <small className="catan-modal-subtitle">
-          {t(
-            "Proponha trocas diretas com jogadores ou negocie com o Banco & Portos",
-            "Propose direct trades with players or trade with the Bank & Ports"
-          )}
-        </small>
+        <span>{t("Central de Negociação", "Trade Center")}</span>
       </DialogTitle>
 
       <DialogContent className="catan-modal-content">
@@ -446,6 +444,7 @@ export default function TradeModal({
                       className={`trade-partner-chip ${
                         opp.cardCount === 0 && !reviewingOffer ? "is-empty" : ""
                       } ${statusClass}`}
+                      style={{ borderInlineStartColor: colorMeta[opp.color]?.primary }}
                     >
                       <PlayerAvatar
                         config={opp.avatarProps.config}
@@ -518,7 +517,7 @@ export default function TradeModal({
               >
                 <div className="trade-balance-side__header">
                   <span className="trade-balance-side__tag">
-                    📤 {t("VOCÊ ENTREGA", "YOU GIVE")}
+                    {t("Você entrega", "You give")}
                   </span>
                   {shownTotalOffer > 0 && (
                     <span className="trade-balance-side__count">
@@ -539,7 +538,7 @@ export default function TradeModal({
                         <button
                           key={res}
                           type="button"
-                          disabled={reviewingActiveOffer || submitting}
+                          disabled={reviewingOffer || submitting}
                           className="trade-bundle-chip trade-bundle-chip--give"
                           title={t(
                             `Clique para remover 1 ${meta.label}`,
@@ -576,7 +575,7 @@ export default function TradeModal({
               >
                 <div className="trade-balance-side__header">
                   <span className="trade-balance-side__tag">
-                    📥 {t("VOCÊ PEDE", "YOU REQUEST")}
+                    {t("Você recebe", "You receive")}
                   </span>
                   {shownTotalAsk > 0 && (
                     <span className="trade-balance-side__count">
@@ -597,7 +596,7 @@ export default function TradeModal({
                         <button
                           key={res}
                           type="button"
-                          disabled={reviewingActiveOffer || submitting}
+                          disabled={reviewingOffer || submitting}
                           className="trade-bundle-chip trade-bundle-chip--ask"
                           title={t(
                             `Clique para remover 1 ${meta.label}`,
@@ -624,15 +623,10 @@ export default function TradeModal({
               </div>
             </div>
 
-            {/* Step 1: Offer from Hand */}
-            <div className="trade-section trade-section--give">
+            <div className="trade-section trade-section--give" hidden={reviewingOffer}>
               <div className="trade-section__header">
                 <span>
-                  📤{" "}
-                  {t(
-                    "1. Você Oferece da sua Mão",
-                    "1. You Offer from Your Hand"
-                  )}
+                  {t("Da sua mão", "From your hand")}
                 </span>
                 {!reviewingActiveOffer &&
                   (shownTotalOffer > 0 || shownTotalAsk > 0) && (
@@ -646,7 +640,7 @@ export default function TradeModal({
                         setAskCounts([0, 0, 0, 0, 0]);
                       }}
                     >
-                      🧹 {t("Limpar proposta", "Clear offer")}
+                      {t("Limpar proposta", "Clear offer")}
                     </button>
                   )}
               </div>
@@ -732,11 +726,10 @@ export default function TradeModal({
               </div>
             </div>
 
-            {/* Step 2: Ask from Table */}
-            <div className="trade-section trade-section--ask">
+            <div className="trade-section trade-section--ask" hidden={reviewingOffer}>
               <div className="trade-section__header">
                 <span>
-                  📥 {t("2. Você Pede em Troca", "2. You Request in Return")}
+                  {t("Pedir à mesa", "Request from the table")}
                 </span>
               </div>
               <div className="trade-resource-grid">
@@ -974,6 +967,20 @@ export default function TradeModal({
             {cancelAction && (
               <Button color="error" disabled={submitting} onClick={() => submitTrade(cancelAction)}>
                 {t("Cancelar proposta", "Cancel offer")}
+              </Button>
+            )}
+            {!reviewingActiveOffer && canOfferDomesticTrade && (
+              <Button
+                variant="contained"
+                className="catan-btn-primary"
+                onClick={() => {
+                  setTrackedOffer(null);
+                  setSelectedPartner(null);
+                  setOfferCounts([0, 0, 0, 0, 0]);
+                  setAskCounts([0, 0, 0, 0, 0]);
+                }}
+              >
+                {t("Nova proposta", "New offer")}
               </Button>
             )}
             {confirmActions.length > 0 && (

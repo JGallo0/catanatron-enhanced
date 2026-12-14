@@ -3,7 +3,7 @@
   right: 16px;
   top: 158px;
   z-index: 35;
-  width: min(392px, calc(100vw - 24px));
+  width: min(420px, calc(100vw - 24px));
   max-height: calc(100dvh - 285px);
   display: flex;
   flex-direction: column;
@@ -104,9 +104,9 @@
 
 .trade-decision-sides {
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   gap: 10px;
-  align-items: center;
+  align-items: stretch;
   margin-bottom: 14px;
 }
 
@@ -304,4 +304,40 @@
   .trade-decision-arrow {
     transform: rotate(90deg);
   }
+}
+
+.trade-decision-panel {
+  border-color: #b48b56;
+
+  &__header { background: #18283c; }
+  &__title { color: #ffe0a6; }
+}
+
+.trade-decision-proposer {
+  gap: 9px;
+  margin-bottom: 10px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.trade-decision-box {
+  border-radius: 8px;
+  background: #1c2b3d;
+  border-inline-start-width: 3px;
+
+  &--gain { border-inline-start-color: #8de1c7; }
+  &--give { border-inline-start-color: #d9ad68; }
+}
+
+.trade-decision-arrow { align-self: center; color: #d9ad68; }
+.trade-decision-chip { padding: 4px; }
+.trade-decision-actions .MuiButton-root { min-height: 30px; }
+.trade-decision-actions .MuiButton-root:focus-visible {
+  outline: 2px solid #f6d498;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trade-decision-panel { animation: none; }
 }

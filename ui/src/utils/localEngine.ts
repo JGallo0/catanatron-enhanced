@@ -3308,6 +3308,37 @@ export function localGetState(
   return cloned;
 }
 
+function applyLocalAutomaticTradeDeclines(game: StoredLocalGame) {
+  while (
+    game.state.current_prompt === "DECIDE_TRADE" &&
+    !game.state.bot_colors.includes(game.state.current_color) &&
+    game.state.trade_auto_decline_colors?.includes(game.state.current_color)
+  ) {
+    const decline = game.state.current_playable_actions.find((action) => action[1] === "REJECT_TRADE");
+    if (!decline) break;
+    applyActionToGame(game, decline);
+  }
+}
+
+export function localSetTradeAutoDecline(gameId: string, color: Color, enabled: boolean): GameState {
+  const map = loadGamesMap();
+  const game = map[gameId];
+  if (!game) throw new Error("Partida não encontrada.");
+  if (!game.state.colors.includes(color) || game.state.bot_colors.includes(color)) {
+    throw new Error("A preferência só pode ser alterada em um assento humano.");
+  }
+  if (game.state.winning_color || game.state.is_paused) {
+    throw new Error("A partida precisa estar em andamento para alterar esta preferência.");
+  }
+  const colors = new Set(game.state.trade_auto_decline_colors);
+  if (enabled) colors.add(color);
+  else colors.delete(color);
+  game.state.trade_auto_decline_colors = [...colors].sort();
+  applyLocalAutomaticTradeDeclines(game);
+  saveGamesMap(map, { immediate: true });
+  return localGetState(gameId);
+}
+
 export function localPostAction(
   gameId: string,
   action?: GameAction,
@@ -3344,6 +3375,7 @@ export function localPostAction(
   const chosen = action ?? chooseBotAction(game);
   if (chosen) {
     applyActionToGame(game, chosen);
+    applyLocalAutomaticTradeDeclines(game);
     const isImmediate =
       Boolean(game.state.winning_color) ||
       chosen[1] === "END_TURN" ||

@@ -3,12 +3,34 @@ import {
   localCreateGame,
   localGetState,
   localPostAction,
+  localSetTradeAutoDecline,
 } from "./localEngine";
 import type { Color, GameActionRecord, GameState } from "./api.types";
 
 afterEach(() => {
   localStorage.clear();
   vi.restoreAllMocks();
+});
+
+test("records a human's automatic refusal and resumes manual responses after disabling it", () => {
+  const id = localCreateGame({ players: ["HUMAN", "HUMAN", "HUMAN"], mapTemplate: "BASE", vpsToWin: 10, discardLimit: 7, friendlyRobber: true });
+  advanceToPostRollHumanTurn(id);
+  const start = setHandsInLocalGame(id, { RED: [2, 0, 0, 0, 0], BLUE: [0, 2, 0, 0, 0], ORANGE: [0, 2, 0, 0, 0] });
+  const [first, second] = start.colors.filter((color) => color !== "RED");
+  localSetTradeAutoDecline(id, first, true);
+  const waiting = localPostAction(id, ["RED", "OFFER_TRADE", [1, 0, 0, 0, 0, 0, 1, 0, 0, 0]]);
+  expect(waiting.current_color).toBe(second);
+  expect(waiting.action_records[waiting.action_records.length - 1][0].slice(0, 2)).toEqual([first, "REJECT_TRADE"]);
+  expect(waiting.trade_auto_decline_colors).toEqual([first]);
+
+  const closed = localSetTradeAutoDecline(id, second, true);
+  expect(closed.current_prompt).toBe("PLAY_TURN");
+  expect(closed.action_records[closed.action_records.length - 1][0].slice(0, 2)).toEqual([second, "REJECT_TRADE"]);
+
+  localSetTradeAutoDecline(id, first, false);
+  const next = localPostAction(id, ["RED", "OFFER_TRADE", [1, 0, 0, 0, 0, 0, 1, 0, 0, 0]]);
+  expect(next.current_color).toBe(first);
+  expect(next.current_playable_actions.some((action) => action[1] === "ACCEPT_TRADE")).toBe(true);
 });
 
 test("proposer cancels during responses; neither another player nor a stale acceptance can change it", () => {

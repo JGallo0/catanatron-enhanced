@@ -15,7 +15,7 @@ import {
   MenuItem,
   useMediaQuery,
 } from "@mui/material";
-import { BookOpen, Castle, ChartColumn, FastForward, History, Map as MapIcon, MessageSquare, Smile } from "lucide-react";
+import { BookOpen, Castle, ChartColumn, FastForward, History, Map as MapIcon, MessageSquare, ShieldOff, Smile } from "lucide-react";
 import VolumeUpIcon from "@mui/icons-material/VolumeUp";
 import VolumeOffIcon from "@mui/icons-material/VolumeOff";
 import VolumeDownIcon from "@mui/icons-material/VolumeDown";
@@ -61,6 +61,7 @@ import {
   sendGameHeartbeat,
   sendGameMessage,
   setPerspective,
+  setTradeAutoDecline,
 } from "../utils/apiClient";
 import { dispatchSnackbar } from "../components/Snackbar";
 import {
@@ -110,7 +111,7 @@ import {
   isMusicMuted,
   subscribeAudioPreferences,
 } from "../utils/gameAudio";
-import { humanizeActionRecordPt } from "../utils/promptUtils";
+import { formatTradeBundlePt, humanizeActionRecordPt } from "../utils/promptUtils";
 import {
   LOCAL_MESSAGES_CHANNEL_NAME,
   LOCAL_MESSAGES_STORAGE_KEY,
@@ -298,6 +299,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
   const [chatMessages, setChatMessages] = useState<GameMessage[]>([]);
   const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [isSendingChat, setIsSendingChat] = useState(false);
+  const [savingTradePreference, setSavingTradePreference] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [chatPreview, setChatPreview] = useState<GameMessage | null>(null);
 
@@ -411,6 +413,12 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
     return getTradeOfferOutcome(tradeRecords, latestTradeOfferIndex).responses;
   }, [replayMode, tradeRecords, latestTradeOfferIndex, tradeIsOpen, recentTradeOfferIndex]);
 
+  const tableOfferAction = (tradeIsOpen || tradeResponses) && latestTradeOfferIndex >= 0
+    ? tradeRecords?.[latestTradeOfferIndex]?.[0]
+    : undefined;
+  const tableOffer = !replayMode && tableOfferAction?.[1] === "OFFER_TRADE"
+    ? tableOfferAction : undefined;
+
   useEffect(() => {
     if (tradeIsOpen || recentTradeOfferIndex < 0) return;
     const timer = setTimeout(() => setRecentTradeOfferIndex(-1), TRADE_REPLIES_LINGER_MS);
@@ -483,6 +491,29 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
         gs?.taken_over_colors?.includes(mySeatColor))
   );
   mySeatColorRef.current = mySeatColor;
+  const myTradeAutoDecline = Boolean(mySeatColor && gs?.trade_auto_decline_colors?.includes(mySeatColor));
+
+  const toggleTradeAutoDecline = async () => {
+    if (!gameId || !mySeatColor || savingTradePreference) return;
+    setSavingTradePreference(true);
+    try {
+      const next = await setTradeAutoDecline(gameId, mySeatColor, !myTradeAutoDecline);
+      if (next.game.id !== gsRef.current?.game.id) return;
+      const current = gsRef.current;
+      const updated = current.state_index > next.state_index
+        ? { ...current, trade_auto_decline_colors: next.trade_auto_decline_colors }
+        : next;
+      gsRef.current = updated;
+      latestStateIndexRef.current = updated.state_index;
+      dispatch({ type: ACTIONS.SET_GAME_STATE, data: updated });
+    } catch {
+      enqueueSnackbar(t("Não foi possível alterar a recusa automática.", "Could not update automatic trade refusal."), {
+        variant: "error",
+      });
+    } finally {
+      setSavingTradePreference(false);
+    }
+  };
 
   const triggerPortraitTaunt = useCallback(
     (color: Color, taunt: TauntDefinition, playAudio: boolean) => {
@@ -834,6 +865,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
           sinceIndex: current.state_index,
           takenOverColors: current.taken_over_colors,
           isPaused: Boolean(current.is_paused),
+          tradeAutoDeclineColors: current.trade_auto_decline_colors ?? [],
         });
         if (cancelled) return;
         const freshCurrent = gsRef.current ?? current;
@@ -851,6 +883,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
             latest.state_index !== freshCurrent.state_index ||
             latestBots !== currBots ||
             latestTaken !== currTaken ||
+            (latest.trade_auto_decline_colors ?? []).join(",") !== (freshCurrent.trade_auto_decline_colors ?? []).join(",") ||
             pausedChanged
           ) {
             dispatch({ type: ACTIONS.SET_GAME_STATE, data: latest });
@@ -1180,7 +1213,8 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
       const latestRecord = latestActionRecord;
       const allRecords = gs.action_records || [];
       if (batchFx.newRecords.some(([action]) =>
-        getTradeResponse(action) || action[1] === "CONFIRM_TRADE" || action[1] === "CANCEL_TRADE"
+        action[1] === "OFFER_TRADE" || getTradeResponse(action) ||
+        action[1] === "CONFIRM_TRADE" || action[1] === "CANCEL_TRADE"
       )) {
         setRecentTradeOfferIndex(findLatestTradeOffer(allRecords));
       }
@@ -1927,6 +1961,22 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
               <strong>{devCardsRemaining}</strong>
             </span>
             <LanguageToggle compact />
+            {!replayMode && mySeatColor && !isMySeatTakenOver && !gs.winning_color && (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={myTradeAutoDecline}
+                aria-label={t("Recusar trocas automaticamente", "Automatically decline trades")}
+                title={t("Recusar automaticamente propostas de outros jogadores nesta partida", "Automatically decline offers from other players in this match")}
+                className={cn("game-trade-toggle", { "is-active": myTradeAutoDecline })}
+                disabled={savingTradePreference || Boolean(gs.is_paused)}
+                onClick={toggleTradeAutoDecline}
+              >
+                <ShieldOff size={15} aria-hidden="true" />
+                <span className="hud-btn-label">{t("Recusa auto.", "Auto-decline")}</span>
+                <span className="game-trade-toggle__track" aria-hidden="true" />
+              </button>
+            )}
             {isMultiplayerGame &&
               !replayMode &&
               !gs.winning_color &&
@@ -2294,7 +2344,7 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
               : spotlightToast
                 ? "spotlight"
                 : null;
-        if (!activeTopAlert) return null;
+        if (!activeTopAlert && !tableOffer) return null;
         return (
           <div
             className={cn("game-alert-stage", {
@@ -2303,6 +2353,17 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
                 Boolean(tradeResponses?.size),
             })}
           >
+            {tableOffer && (
+              <div className="game-trade-offer" role="status" aria-label={t("Proposta da mesa", "Table offer")}>
+                <strong>{resolvePlayerDisplayName(gs, tableOffer[0], colorMeta[tableOffer[0]]?.label || tableOffer[0])}</strong>
+                <span><small>{t("Oferece", "Offers")}</small> {formatTradeBundlePt(tableOffer[2].slice(0, 5), language)}</span>
+                <span className="game-trade-offer__arrow" aria-hidden="true">⇄</span>
+                <span><small>{t("Pede", "Requests")}</small> {formatTradeBundlePt(tableOffer[2].slice(5, 10), language)}</span>
+                {myTradeAutoDecline && mySeatColor && mySeatColor !== tableOffer[0] && tradeResponses?.get(mySeatColor) === "declined" && (
+                  <small className="game-trade-offer__auto">{t("Sua recusa está registrada", "Your decline is recorded")}</small>
+                )}
+              </div>
+            )}
             {activeTopAlert === "turn" && turnPauseBanner && (
               <div
                 key={turnPauseBanner.id}
@@ -2384,7 +2445,8 @@ function GameScreen({ replayMode }: { replayMode: boolean }) {
               </div>
             )}
 
-            {activeTopAlert === "spotlight" && spotlightToast && (
+            {activeTopAlert === "spotlight" && spotlightToast &&
+              (!tableOffer || spotlightToast.badge !== t("PROPOSTA DE TROCA", "TRADE OFFER")) && (
               <div
                 key={spotlightToast.id}
                 className={cn(

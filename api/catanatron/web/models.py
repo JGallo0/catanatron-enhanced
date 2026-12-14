@@ -285,6 +285,7 @@ class StoredGame(Base):
     head_index = Column(Integer, nullable=False)
     head_state = deferred(Column(String, nullable=False))
     seat_metadata_json = Column(Text, nullable=True)
+    trade_auto_decline = Column(String(64), nullable=False, server_default="")
 
 
 class StoredAction(Base):
@@ -1502,6 +1503,11 @@ def ensure_schema_columns(engine) -> None:
         game_cols = {col["name"] for col in inspector.get_columns("games")}
         if "seat_metadata_json" not in game_cols:
             alter_statements.append("ALTER TABLE games ADD COLUMN seat_metadata_json TEXT")
+        if "trade_auto_decline" not in game_cols:
+            alter_statements.append(
+                f"ALTER TABLE games ADD COLUMN {if_not_exists}"
+                "trade_auto_decline VARCHAR(64) NOT NULL DEFAULT ''"
+            )
 
     added_award_cols = False
     if "match_participants" in tables:

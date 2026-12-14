@@ -440,6 +440,7 @@ export type GameState = {
   free_roads_available?: number;
   road_building_edges?: [number, number][];
   is_resolving_trade?: boolean;
+  trade_auto_decline_colors?: Color[];
   current_trade?: number[];
   acceptees?: boolean[];
   longest_roads_by_player: Partial<Record<Color, number>>;

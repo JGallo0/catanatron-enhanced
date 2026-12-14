@@ -170,6 +170,7 @@ export default function ActionsToolbar({
         const nextState = await postAction(resolvedGameId, action);
         dispatch({ type: ACTIONS.SET_GAME_STATE, data: nextState });
         dispatchSnackbar(enqueueSnackbar, closeSnackbar, nextState);
+        return nextState;
       } catch (err) {
         playInvalidActionSound();
         // If an online action succeeded server-side right before a transient drop,
@@ -182,7 +183,7 @@ export default function ActionsToolbar({
             const synced = await getState(resolvedGameId, "latest");
             if (synced && synced.state_index > gameState.state_index) {
               dispatch({ type: ACTIONS.SET_GAME_STATE, data: synced });
-              return;
+              return synced;
             }
           } catch {
             // ignore secondary sync failure
@@ -923,12 +924,13 @@ export default function ActionsToolbar({
           isDecideTrade &&
           !isOwnTrade &&
           !tradeModalOpen &&
+          !(mySeatColor && (rawGameState ?? gameState).trade_auto_decline_colors?.includes(mySeatColor)) &&
           !tradeDecisionMinimized
         }
         onMinimize={() => setTradeDecisionMinimized(true)}
         gameState={gameState}
         humanColor={humanColor ?? gameState.current_color}
-        onExecuteAction={executeGameAction}
+        onExecuteAction={async (action) => { await executeGameAction(action); }}
         onSendChatMessage={onSendChatMessage}
       />
 

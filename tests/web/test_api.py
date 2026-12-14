@@ -77,6 +77,85 @@ def test_trade_proposer_can_cancel_while_bot_is_responding(client):
     assert state["action_records"][-1][0][1] == "CANCEL_TRADE"
 
 
+
+def test_trade_auto_decline_is_seat_scoped_and_records_each_response(client):
+    from catanatron.models.enums import Action, ActionType
+    from catanatron.state_functions import player_freqdeck_add
+    from catanatron.web.players import WebHumanPlayer
+    from unittest.mock import patch
+
+    game = Game(
+        [WebHumanPlayer(color) for color in (Color.RED, Color.BLUE, Color.WHITE)],
+        seed=42,
+    )
+    while game.state.is_initial_build_phase:
+        game.execute(game.playable_actions[0])
+    with patch("catanatron.apply_action.roll_dice", return_value=(2, 3)):
+        while game.state.current_color() != Color.RED:
+            color = game.state.current_color()
+            game.execute(Action(color, ActionType.ROLL, None))
+            game.execute(Action(color, ActionType.END_TURN, None))
+        game.execute(Action(Color.RED, ActionType.ROLL, None))
+    player_freqdeck_add(game.state, Color.RED, [3, 0, 0, 0, 0])
+    for color in (Color.BLUE, Color.WHITE):
+        player_freqdeck_add(game.state, color, [0, 3, 0, 0, 0])
+    responders = [color.value for color in game.state.colors if color != Color.RED]
+    first, second = responders
+    with client.application.app_context():
+        upsert_game_state(game, seat_metadata_by_color={
+            color.value: {"player_key": "HUMAN", "seat_token": f"token-{color.value}"}
+            for color in game.state.colors
+        })
+    base = f"/api/games/{game.id}"
+    setting = f"{base}/trade-preferences"
+    first_headers = {"X-Seat-Token": f"token-{first}"}
+    second_headers = {"X-Seat-Token": f"token-{second}"}
+    proposer_headers = {"X-Seat-Token": "token-RED"}
+    offer = ["RED", "OFFER_TRADE", [1, 0, 0, 0, 0, 0, 1, 0, 0, 0]]
+
+    assert client.patch(setting, json={"color": first, "auto_decline": True}, headers=second_headers).status_code == 403
+    assert client.patch(setting, json={"color": first, "auto_decline": "true"}, headers=first_headers).status_code == 400
+    enabled = client.patch(setting, json={"color": second, "auto_decline": True}, headers=second_headers)
+    assert enabled.status_code == 200
+    assert enabled.get_json()["trade_auto_decline_colors"] == [second]
+    refreshed = client.get(
+        f"{base}/states/latest",
+        query_string={
+            "since_index": enabled.get_json()["state_index"],
+            "trade_auto_decline": "",
+        },
+    ).get_json()
+    assert refreshed["trade_auto_decline_colors"] == [second]
+    assert refreshed["state_index"] == enabled.get_json()["state_index"]
+
+    pending = client.post(f"{base}/actions", json=offer, headers=proposer_headers).get_json()
+    assert pending["current_color"] == first
+    assert pending["current_prompt"] == "DECIDE_TRADE"
+    accept = next(action for action in pending["current_playable_actions"] if action[1] == "ACCEPT_TRADE")
+    ready = client.post(f"{base}/actions", json=accept, headers=first_headers).get_json()
+    assert [r[0][:2] for r in ready["action_records"][-3:]] == [
+        ["RED", "OFFER_TRADE"], [first, "ACCEPT_TRADE"], [second, "REJECT_TRADE"]
+    ]
+    assert ready["current_prompt"] == "DECIDE_ACCEPTEES"
+    assert [a[2][10] for a in ready["current_playable_actions"] if a[1] == "CONFIRM_TRADE"] == [first]
+
+    client.post(f"{base}/actions", json=["RED", "CANCEL_TRADE", None], headers=proposer_headers)
+    waiting = client.post(f"{base}/actions", json=offer, headers=proposer_headers).get_json()
+    assert waiting["current_color"] == first
+    declined = client.patch(setting, json={"color": first, "auto_decline": True}, headers=first_headers).get_json()
+    assert [r[0][:2] for r in declined["action_records"][-2:]] == [
+        [first, "REJECT_TRADE"], [second, "REJECT_TRADE"]
+    ]
+    assert declined["current_prompt"] == "PLAY_TURN"
+    stale = client.post(f"{base}/actions", json=accept, headers=first_headers)
+    assert stale.status_code == 409
+    assert client.get(f"{base}/states/latest").get_json()["state_index"] == declined["state_index"]
+
+    client.patch(setting, json={"color": first, "auto_decline": False}, headers=first_headers)
+    next_offer = client.post(f"{base}/actions", json=offer, headers=proposer_headers).get_json()
+    assert next_offer["current_color"] == first
+    assert next_offer["current_prompt"] == "DECIDE_TRADE"
+
 def test_post_game_endpoint(client):
     """Test creating a new game."""
     response = client.post("/api/games", json={"players": ["R", "R"]})

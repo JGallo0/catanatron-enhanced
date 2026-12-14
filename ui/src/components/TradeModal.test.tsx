@@ -106,6 +106,41 @@ describe("TradeModal", () => {
     });
   });
 
+  test("keeps all refusals visible when the offer and automatic replies arrive together", async () => {
+    const before = makeGameState({
+      state_index: 2,
+      seat_names: { RED: "Creitu", BLUE: "João" },
+      player_state: { ...makeGameState().player_state, P1_WOOD_IN_HAND: 1 },
+    });
+    const bundle: OfferTradeAction[2] = [1, 0, 0, 0, 0, 0, 1, 0, 0, 0];
+    const after = makeGameState({
+      ...before,
+      state_index: 4,
+      action_records: [
+        [["BLUE", "OFFER_TRADE", bundle], null],
+        [["RED", "REJECT_TRADE", [...bundle, 1]], null],
+      ],
+    });
+    const onExecuteTrade = vi.fn().mockResolvedValue(after);
+    const onClose = vi.fn();
+    const view = (gameState: GameState) => (
+      <TradeModal open onClose={onClose} tradeActions={[]} playerState={gameState.player_state}
+        playerKey="P1" playerColor="BLUE" gameState={gameState} canOfferDomesticTrade
+        onExecuteTrade={onExecuteTrade} />
+    );
+    const { rerender } = render(view(before));
+    fireEvent.click(screen.getByRole("button", { name: "Adicionar oferta de Madeira" }));
+    fireEvent.click(screen.getByRole("button", { name: "Adicionar pedido de Argila" }));
+    fireEvent.click(screen.getByRole("button", { name: "Enviar Proposta à Mesa" }));
+    rerender(view(after));
+
+    expect(await screen.findByText(/Creitu.*recusou/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Nova proposta" })).toBeEnabled();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Nova proposta" }));
+    expect(screen.getByTestId("offer-qty-WOOD")).toHaveTextContent("0");
+  });
+
   test("switches to Porto & Banco tab and executes maritime trade", async () => {
     const onExecuteTrade = vi.fn().mockResolvedValue(undefined);
     const onClose = vi.fn();

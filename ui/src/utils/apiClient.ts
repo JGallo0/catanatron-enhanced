@@ -51,6 +51,7 @@ import {
   localPauseGame,
   localBoardReadiness,
   localPostAction,
+  localSetTradeAutoDecline,
   localPostGameMessage,
   localReclaimGame,
   localRegisterUser,
@@ -1432,6 +1433,7 @@ export type PollStateOptions = {
   sinceIndex?: number;
   takenOverColors?: Color[];
   isPaused?: boolean;
+  tradeAutoDeclineColors?: Color[];
 };
 
 export async function getState(
@@ -1460,7 +1462,9 @@ export async function getState(
       const pausedMatches =
         pollOptions.isPaused === undefined ||
         Boolean(local.is_paused) === Boolean(pollOptions.isPaused);
-      if (currTaken === reqTaken && pausedMatches) {
+      const autoDeclineMatches = pollOptions.tradeAutoDeclineColors === undefined ||
+        (local.trade_auto_decline_colors ?? []).join(",") === [...pollOptions.tradeAutoDeclineColors].sort().join(",");
+      if (currTaken === reqTaken && pausedMatches && autoDeclineMatches) {
         return null;
       }
     }
@@ -1479,6 +1483,9 @@ export async function getState(
     }
     if (pollOptions?.isPaused !== undefined) {
       params.paused = pollOptions.isPaused ? "1" : "0";
+    }
+    if (pollOptions?.tradeAutoDeclineColors !== undefined) {
+      params.trade_auto_decline = [...pollOptions.tradeAutoDeclineColors].sort().join(",");
     }
   }
   const response = await axios.get(
@@ -1505,6 +1512,16 @@ export async function getState(
     return response.data;
   }
   throw new Error("O servidor não retornou um estado válido para esta partida.");
+}
+
+export async function setTradeAutoDecline(gameId: string, color: Color, enabled: boolean): Promise<GameState> {
+  if (gameId.startsWith("local-")) return localSetTradeAutoDecline(gameId, color, enabled);
+  const response = await axios.patch<GameState>(
+    `${API_URL}/api/games/${gameId}/trade-preferences`,
+    { color, auto_decline: enabled },
+    { headers: presenceHeaders(gameId) }
+  );
+  return response.data;
 }
 
 /** action=undefined means bot action */

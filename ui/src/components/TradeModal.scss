@@ -420,3 +420,53 @@
     grid-template-columns: 1fr;
   }
 }
+
+.trade-modal-paper {
+  --trade-ink: #112034;
+  --trade-deck: #1c2b3d;
+  --trade-brass: #d9ad68;
+  --trade-gain: #8de1c7;
+  --trade-paper: #f6efe0;
+
+  .trade-section[hidden] { display: none; }
+
+  .trade-balance-board {
+    border-color: #79623f;
+    border-radius: 12px;
+    background: var(--trade-ink);
+  }
+
+  .trade-balance-side {
+    border-radius: 8px;
+    border-inline-start: 3px solid var(--trade-brass);
+    background: var(--trade-deck);
+
+    &--ask { border-inline-start-color: var(--trade-gain); }
+    &--give .trade-balance-side__tag { color: #ffdfac; }
+    &--ask .trade-balance-side__tag { color: var(--trade-gain); }
+  }
+
+  .trade-balance-side__tag { font-size: 0.86rem; }
+  .trade-balance-side__empty { color: #bfd0e4; }
+  .trade-partner-chip {
+    border-radius: 8px;
+    border-inline-start-width: 3px;
+    min-height: 34px;
+  }
+
+  .trade-res-card--p2p .trade-res-card__tap-area { min-height: 74px; }
+  .trade-stepper__btn { min-width: 25px; min-height: 27px; }
+  .trade-workbench button:focus-visible,
+  .trade-tab-btn:focus-visible {
+    outline: 2px solid var(--trade-brass);
+    outline-offset: 2px;
+  }
+}
+
+@media (max-width: 520px) {
+  .trade-modal-paper {
+    .trade-balance-board { gap: 5px; padding: 6px; }
+    .trade-balance-side__tag { font-size: 0.72rem; }
+    .trade-res-card--p2p .trade-res-card__tap-area { min-height: 68px; }
+  }
+}
